@@ -84,6 +84,19 @@ fn create_text_system() -> Arc<dyn PlatformTextSystem> {
     {
         return Arc::new(crate::CosmicTextSystem::new());
     }
+    #[cfg(target_os = "windows")]
+    {
+        // DirectWrite needs a D3D11 device for glyph rasterization; the glyphs come back as CPU bitmaps for our
+        // GL atlas. The devices are kept for the life of the process.
+        match crate::platform::DirectXDevices::new().and_then(|devices| {
+            let ts = crate::platform::DirectWriteTextSystem::new(&devices)?;
+            std::mem::forget(devices);
+            Ok(ts)
+        }) {
+            Ok(ts) => return Arc::new(ts),
+            Err(e) => log::error!("DirectWrite text system unavailable: {e:#}"),
+        }
+    }
     #[allow(unreachable_code)]
     Arc::new(crate::platform::NoopTextSystem)
 }

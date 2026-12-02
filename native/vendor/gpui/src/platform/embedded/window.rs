@@ -337,7 +337,8 @@ impl PlatformWindow for EmbeddedWindow {
         self.0.borrow_mut().ime_bounds = Some(bounds);
     }
     #[cfg(target_os = "windows")]
-    fn get_raw_handle(&self) -> windows::HWND {
-        unimplemented!("embedded windows have no HWND")
+    fn get_raw_handle(&self) -> ::windows::Win32::Foundation::HWND {
+        // Embedded windows draw into the host's GL context and have no HWND of their own.
+        ::windows::Win32::Foundation::HWND::default()
     }
 }

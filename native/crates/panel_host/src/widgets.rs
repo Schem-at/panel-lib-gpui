@@ -65,7 +65,12 @@ fn small_caps(s: &str, size: f32) -> AnyElement {
     }
 }
 /// Font Awesome 6 Free Solid, loaded by the host; icon glyphs live in the private-use area.
+/// DirectWrite groups fonts by their weight/width/slope family, which for this font ("Solid" is no weight name) is its
+/// full family name.
+#[cfg(not(target_os = "windows"))]
 pub const ICON_FONT: &str = "Font Awesome 6 Free";
+#[cfg(target_os = "windows")]
+pub const ICON_FONT: &str = "Font Awesome 6 Free Solid";
 
 fn is_icon(c: char) -> bool {
     ('\u{e000}'..='\u{f8ff}').contains(&c)

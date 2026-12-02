@@ -1,0 +1,9 @@
+# Steps for the theme preview mod (-Dpanellib.gpui.preview=light|dark|os-light|os-dark): open the overlay and the
+# preview panels, screenshot.
+key 74
+1000
+open openschematic:library
+open openschematic:activity
+1500
+shot {out}/{v}-preview.png
+state

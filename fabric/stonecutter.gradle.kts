@@ -43,8 +43,10 @@ tasks.register<Exec>("cargoBuild") {
     description = "Builds the panel_host native library with cargo."
     workingDir = nativeDir
     commandLine(listOfNotNull("cargo", "build", "-p", "panel_host", "--lib", if (nativeProfile == "release") "--release" else null))
+    // Everything cargo builds from (the vendored gpui-component too), so Gradle reruns cargo when any of it changes.
     inputs.dir(nativeDir.resolve("crates"))
-    inputs.dir(nativeDir.resolve("vendor/gpui/src"))
+    inputs.dir(nativeDir.resolve("vendor"))
+    inputs.files(nativeDir.resolve("Cargo.toml"), nativeDir.resolve("Cargo.lock"))
     outputs.file(nativeDir.resolve("target/$nativeProfile/$libName"))
 }
 

@@ -5,8 +5,8 @@ from the Zed editor. A mod describes its panels with a small Kotlin builder. A n
 Minecraft's frame: floating, docked beside the world, or tabbed. Each mod can bring its own theme, and panels from
 several mods mix on one screen.
 
-Minecraft 1.21.8 – 1.21.11 and 26.1 – 26.3, with both the OpenGL and Vulkan backends of 26.3. Status: prototype. The
-API may still change.
+Minecraft 1.21.8 – 1.21.11 and 26.1 – 26.3, with both the OpenGL and Vulkan backends of 26.3, on macOS, Linux and
+Windows. Status: prototype. The API may still change.
 
 ![Four mods open at once, each in its own theme: waypoints docked left, a console docked at the bottom, a materials checklist, a quest journal and a radar floating](docs/media/hero.png)
 
@@ -115,6 +115,8 @@ Release jars currently bundle only the native library of the machine that built 
   `-PquickPlayWorld=<save>` loads a world at launch.
 * All versions: `./gradlew buildAllVersions`. Sources are kept in 1.21.11 form with
   [Stonecutter](https://stonecutter.kikugie.dev/), and `Compat.kt` holds the per-version calls.
+* Windows: Rust with the MSVC build tools (Visual Studio Build Tools, "Desktop development with C++"); text goes
+  through DirectWrite.
 * Native host only: `cd native && cargo build --release -p panel_host --lib`. A dev client picks up a rebuilt library
   within about a second (hot reload keeps the dock layout).
 * Vulkan (26.3): gpui renders with OpenGL in a hidden context of its own. Its frame is read back and blended onto
@@ -130,7 +132,9 @@ See [docs/architecture.md](docs/architecture.md) for the design.
   draws a pointer for recordings. See `DevDriver.kt`.
 * `scripts/smoke.py` starts one client per Minecraft version in parallel (MC-Inspector's `fleet.py`), drives the demo
   panel on each and checks the reported state; 26.3 runs once with OpenGL and once with Vulkan.
-  `scripts/remote-smoke.sh <ssh host>` runs it on a Linux machine and copies the screenshots back.
+  `scripts/remote-smoke.sh <ssh host>` runs it on a Linux machine and copies the screenshots back;
+  `scripts/remote-smoke-windows.sh [-J jump] <ssh host>` does the same on Windows (OpenSSH), starting the clients in
+  the signed-in user's desktop session.
 * `cd native && cargo run -p panel_host --bin overlay_test -- /tmp` renders the host headless.
 
 ## Licence

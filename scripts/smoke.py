@@ -64,6 +64,24 @@ def fleet(a, *args):
     return [sys.executable, a.fleet_py, "--dir", a.dir] + list(args)
 
 
+def alive(pid):
+    if os.name == "nt":   # os.kill(pid, 0) would send CTRL_C_EVENT there
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259   # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def log_of(a, idx):
     return os.path.join(a.dir, str(idx), "client.log")
 
@@ -137,10 +155,12 @@ def main():
     ap.add_argument("--keep", action="store_true", help="leave the clients running")
     ap.add_argument("--no-vulkan", action="store_true", help="skip the extra Vulkan client of 26.3 and later")
     ap.add_argument("--timeout", type=float, default=300, help="seconds for every client to reach the world")
+    ap.add_argument("--vm", action="append", default=[], help="extra JVM argument for every client, written --vm=-Dname=value")
     a = ap.parse_args()
     versions = [v for v in a.versions.split(",") if v]
     a.demo_checks = not a.steps
     a.steps = read_steps(a.steps) if a.steps else STEPS
+    a.out = os.path.abspath(a.out)   # the clients resolve driver paths against their own game dirs
     os.makedirs(a.out, exist_ok=True)
     os.makedirs(a.dir, exist_ok=True)
     if not a.options:
@@ -171,7 +191,12 @@ def main():
                     "--loom", os.path.join(a.versions_dir, v),
                     "--world", os.path.join(a.worlds, v, a.world_name),
                     "--vm=-Dpanellib.gpui.driver={dir}/driver.txt")
-        cmd += ["--options", a.options]
+        cmd += ["--options", a.options] + ["--vm=" + v for v in a.vm]
+        if os.name == "nt" and tuple(int(x) for x in v.split(".")) >= (26, 3):
+            # 26.3 on Windows crashes about one start in four while its worker threads compile shaders in parallel
+            # (heap corruption or access violations with shaderc/glslang on the stack; also without this library).
+            # One background worker avoids it.
+            cmd.append("--vm=-Dmax.bg.threads=1")
         # --graphicsBackend, because the options.txt preference is reset after an unclean start (any fresh game dir).
         cmd += ["--arg=--graphicsBackend", "--arg=" + ("vulkan" if vulkan else "opengl")] if tuple(int(x) for x in v.split(".")) >= (26, 3) else []
         if sh(cmd) != 0:
@@ -191,14 +216,12 @@ def main():
     joined = {}
     dead = set()
     while time.time() < deadline and len(joined) + len(dead) < len(insts):
-        # Hyprland: windows in a grid on the fleet monitor, none covering another (no-op elsewhere).
+        # Hyprland or Windows: windows in a grid, none covering another (no-op elsewhere).
         subprocess.call(fleet(a, "tile"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for inst in insts:
             if inst["index"] in joined or inst["index"] in dead:
                 continue
-            try:
-                os.kill(inst["pid"], 0)
-            except OSError:
+            if not alive(inst["pid"]):
                 dead.add(inst["index"])
                 why = last_line(log_of(a, inst["index"]))
                 print("%s died before reaching the world: %s" % (inst["label"], why), flush=True)
