@@ -1179,6 +1179,9 @@ impl Render for TabPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let focus_handle = self.focus_handle(cx);
         let active_panel = self.active_panel(cx);
+        // The active panel's own theme, if it has one, styles the whole group: swapped in while the tab bar is
+        // built here, and again for layout and paint (ScopedTheme), when components read it.
+        let mut theme = active_panel.as_ref().and_then(|p| p.theme(cx));
         let state = TabState {
             closable: self.closable(cx),
             draggable: self.draggable(cx),
@@ -1187,14 +1190,26 @@ impl Render for TabPanel {
             active_panel,
         };
 
-        self.bind_actions(cx)
+        if let Some(t) = theme.as_mut() {
+            std::mem::swap(crate::Theme::global_mut(cx), t);
+        }
+        let el = self
+            .bind_actions(cx)
             .id("tab-panel")
             .track_focus(&focus_handle)
             .tab_group()
             .size_full()
             .overflow_hidden()
             .bg(cx.theme().background)
+            .when(theme.is_some(), |this| this.font_family(cx.theme().font_family.clone()))
             .child(self.render_title_bar(&state, window, cx))
-            .child(self.render_active_panel(&state, window, cx))
+            .child(self.render_active_panel(&state, window, cx));
+        match theme {
+            Some(mut t) => {
+                std::mem::swap(crate::Theme::global_mut(cx), &mut t);
+                crate::theme::ScopedTheme::new(el, t).into_any_element()
+            }
+            None => el.into_any_element(),
+        }
     }
 }

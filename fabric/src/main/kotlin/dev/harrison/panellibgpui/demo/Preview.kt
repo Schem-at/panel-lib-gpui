@@ -11,6 +11,8 @@ object Preview {
 
     private fun theme(): Theme = when (System.getProperty("panellib.gpui.preview")) {
         "light" -> Theme.DAYLIGHT
+        "os-light" -> Theme.OPENSCHEMATIC
+        "os-dark" -> Theme.OPENSCHEMATIC_DARK
         else -> Theme.DEFAULT
     }
 
@@ -25,7 +27,7 @@ object Preview {
     fun init(api: PanelLibGpuiApi) {
         val mod = api.registerMod("openschematic", "OpenSchematic", Icons.GEM)
         mod.theme = theme()
-        mod.panel("library", "Schematics", 380f, 600f) { library(api) }
+        mod.panel("library", "Schematics", 380f, 600f) { library(mod) }
         mod.panel("activity", "Activity", 320f, 560f, dock = Dock.RIGHT) { activity() }
         mod.panel("settings", "Settings", 320f, 560f, dock = Dock.RIGHT) { settings() }
         mod.menuSeparator()
@@ -41,7 +43,7 @@ object Preview {
         listOf("Spruce Cabin", "14×11×16", "1,240"),
     )
 
-    private fun Ui.library(api: PanelLibGpuiApi) {
+    private fun Ui.library(mod: ModHandle) {
         heading("Library", 3)
         row(justify = "between") {
             heading("Castle Keep")
@@ -63,7 +65,7 @@ object Preview {
             button("pv", "Preview") {}
             spacer()
             button("rm", "Delete", variant = "danger") {
-                api.confirm("Delete Castle Keep?", "The schematic and its 3 versions are removed from your library.", "Delete", danger = true) {}
+                mod.confirm("Delete Castle Keep?", "The schematic and its 3 versions are removed from your library.", "Delete", danger = true) {}
             }
         }
     }

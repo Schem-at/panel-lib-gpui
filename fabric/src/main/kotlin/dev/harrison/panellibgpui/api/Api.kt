@@ -61,6 +61,30 @@ data class Theme(
     val radius: Float? = null,
     /** Panel background opacity, 0..1. */
     val opacity: Float? = null,
+    /** A bundled font family for the mod's text: "Inter" (default) or "OpenMono". */
+    val font: String? = null,
+    /** Weight of titles, headings and bold text (default 600). */
+    val titleWeight: Int? = null,
+    /** Stronger hairline: hovered outlines, chart grids. */
+    val borderStrong: String? = null,
+    /** Faintest text: axis labels. */
+    val textFaint: String? = null,
+    /** Fill of primary buttons (default: the accent), and its hover. */
+    val accentFill: String? = null,
+    val accentFillHover: String? = null,
+    /** The accent used for text (default: the accent). */
+    val accentText: String? = null,
+    /** Success / failure colours (tags, deltas, log lines, danger buttons). */
+    val positive: String? = null,
+    val negative: String? = null,
+    /** Chart series colours (default: the accent, then a fixed set). */
+    val series: List<String>? = null,
+    /** Flat surfaces: no panel shadow, outlined buttons whose outline darkens on hover, dashed dividers. */
+    val flat: Boolean = false,
+    /** Dots: dot-grid panel backgrounds, dot-matrix chart fills, dotted sparklines. */
+    val dots: Boolean = false,
+    /** Section labels as small tracked capitals led by an accent dot. */
+    val capsLabels: Boolean = false,
 ) {
     companion object {
         /** The default look. */
@@ -75,6 +99,24 @@ data class Theme(
         val NEON = Theme(accent = "#ff4fd8", surface = "#160f24", text = "#f3e8ff", radius = 10f, opacity = 0.94f)
         /** Light, neutral. */
         val DAYLIGHT = Theme(accent = "#2563eb", surface = "#fbfbfd", text = "#1d1f24", radius = 8f, opacity = 0.97f)
+        /**
+         * OpenSchematic ("Artisan"): flat, quiet, documentation-like. OpenMono throughout, hairline outlines, a faint dot
+         * grid, dot-matrix charts and one red accent used sparingly.
+         */
+        val OPENSCHEMATIC = Theme(
+            accent = "#f53003", surface = "#fdfdfc", surfaceAlt = "#ffffff", surfaceRaised = "#f7f7f5",
+            border = "#e3e3e0", borderStrong = "#cfcfca", text = "#1b1b18", textDim = "#5f5e5b", textFaint = "#706f6c",
+            accentFill = "#e02c00", accentFillHover = "#c22500", positive = "#1a6e44", negative = "#c92a05",
+            series = listOf("#f53003", "#1b1b18", "#706f6c", "#cfcfca"),
+            radius = 8f, opacity = 1f, font = "OpenMono", titleWeight = 500, flat = true, dots = true, capsLabels = true,
+        )
+        /** [OPENSCHEMATIC] on a near-black page. */
+        val OPENSCHEMATIC_DARK = OPENSCHEMATIC.copy(
+            accent = "#ff4d26", accentText = "#ff6a4d", surface = "#0a0a0a", surfaceAlt = "#161615", surfaceRaised = "#1f1f1d",
+            border = "#2a2a27", borderStrong = "#3e3e3a", text = "#ededec", textDim = "#a1a09a", textFaint = "#8a8983",
+            positive = "#3fae74", negative = "#ff5a3c",
+            series = listOf("#ff4d26", "#ededec", "#8a8983", "#3e3e3a"),
+        )
     }
 }
 
@@ -91,6 +133,8 @@ interface ModHandle {
               icon: String? = null, content: Ui.() -> Unit): PanelHandle
     fun menuItem(label: String, visible: () -> Boolean = { true }, enabled: () -> Boolean = { true }, icon: String? = null, action: () -> Unit)
     fun menuSeparator()
+    /** A confirm dialog in this mod's theme. */
+    fun confirm(title: String, message: String, confirmLabel: String = "Confirm", danger: Boolean = false, onConfirm: () -> Unit)
     fun frameHook(keepsOverlayOpen: () -> Boolean = { false }, hook: () -> Unit)
     fun keybind(name: String, defaultKey: Int, action: () -> Unit)
 }

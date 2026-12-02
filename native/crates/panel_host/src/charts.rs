@@ -50,8 +50,100 @@ fn arc_points(center: Point<Pixels>, r: f32, from: f32, to: f32) -> Vec<Point<Pi
         .collect()
 }
 
-fn hline(window: &mut Window, b: Bounds<Pixels>, y: Pixels, color: Hsla) {
-    window.paint_quad(fill(Bounds::new(point(b.origin.x, y), size(b.size.width, px(1.))), color));
+fn hline(window: &mut Window, b: Bounds<Pixels>, y: Pixels, color: Hsla, dotted: bool) {
+    if dotted {
+        let mut x = 0.;
+        while x < f32::from(b.size.width) {
+            window.paint_quad(fill(Bounds::new(point(b.origin.x + px(x), y), size(px(1.), px(1.))), color));
+            x += 4.;
+        }
+    } else {
+        window.paint_quad(fill(Bounds::new(point(b.origin.x, y), size(b.size.width, px(1.))), color));
+    }
+}
+
+/// A dot-grid backdrop (1px dots every [pitch] px) filling its parent; it only paints, so it never takes input.
+pub fn dot_grid(color: Hsla, pitch: f32) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+            let mut y = pitch / 2.;
+            while y < h {
+                let mut x = pitch / 2.;
+                while x < w {
+                    window.paint_quad(fill(Bounds::new(point(b.origin.x + px(x), b.origin.y + px(y)), size(px(1.), px(1.))), color));
+                    x += pitch;
+                }
+                y += pitch;
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// A round dot of side [s] centred on [p].
+fn dot(window: &mut Window, p: Point<Pixels>, s: f32, color: Hsla) {
+    window.paint_quad(fill(Bounds::new(point(p.x - px(s / 2.), p.y - px(s / 2.)), size(px(s), px(s))), color).corner_radii(px(s / 2.)));
+}
+
+/// Fills [b] with a dot matrix (dots of side [s] every [pitch] px), aligned to its bottom-left corner.
+pub fn dot_fill(window: &mut Window, b: Bounds<Pixels>, color: Hsla, pitch: f32, s: f32) {
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let bottom = b.origin.y + b.size.height;
+    let mut y = pitch / 2.;
+    while y < h {
+        let mut x = pitch / 2.;
+        while x < w {
+            dot(window, point(b.origin.x + px(x), bottom - px(y)), s, color);
+            x += pitch;
+        }
+        y += pitch;
+    }
+}
+
+/// Dot matrix under the polyline [pts] down to the bottom of [b] (instead of a solid area fill).
+fn dot_area(window: &mut Window, b: Bounds<Pixels>, pts: &[Point<Pixels>], color: Hsla) {
+    let pitch = 4.;
+    let bottom = f32::from(b.origin.y + b.size.height);
+    let (x0, x1) = (f32::from(pts[0].x), f32::from(pts[pts.len() - 1].x));
+    let mut x = x0 + pitch / 2.;
+    let mut seg = 0;
+    while x < x1 {
+        while seg + 2 < pts.len() && f32::from(pts[seg + 1].x) < x {
+            seg += 1;
+        }
+        let (a, c) = (pts[seg], pts[seg + 1]);
+        let t = ((x - f32::from(a.x)) / (f32::from(c.x) - f32::from(a.x)).max(1e-3)).clamp(0., 1.);
+        let top = f32::from(a.y) + (f32::from(c.y) - f32::from(a.y)) * t;
+        let mut y = bottom - pitch / 2.;
+        while y > top + 1. {
+            dot(window, point(px(x), px(y)), 1.5, color);
+            y -= pitch;
+        }
+        x += pitch;
+    }
+}
+
+/// The polyline [pts] drawn as dots every [gap] px.
+fn dotted_polyline(window: &mut Window, pts: &[Point<Pixels>], s: f32, gap: f32, color: Hsla) {
+    let mut carry = 0.;
+    for w in pts.windows(2) {
+        let (a, c) = (w[0], w[1]);
+        let (dx, dy) = (f32::from(c.x - a.x), f32::from(c.y - a.y));
+        let len = (dx * dx + dy * dy).sqrt();
+        let mut d = carry;
+        while d <= len {
+            let t = d / len.max(1e-3);
+            dot(window, point(a.x + px(dx * t), a.y + px(dy * t)), s, color);
+            d += gap;
+        }
+        carry = d - len;
+    }
 }
 
 fn auto_range(values: impl Iterator<Item = f32>, min: Option<f32>, max: Option<f32>) -> (f32, f32) {
@@ -82,11 +174,29 @@ fn project(vals: &[f32], b: Bounds<Pixels>, lo: f32, hi: f32) -> Vec<Point<Pixel
         .collect()
 }
 
-fn paint_series(window: &mut Window, b: Bounds<Pixels>, vals: &[f32], lo: f32, hi: f32, color: Hsla, area: bool, width: f32) {
+/// How a series is drawn: solid (default), or with a dot-matrix area and optionally a dotted line (dot themes).
+#[derive(Clone, Copy)]
+struct Look {
+    dots: bool,
+    dotted_line: bool,
+}
+
+fn paint_series(window: &mut Window, b: Bounds<Pixels>, vals: &[f32], lo: f32, hi: f32, color: Hsla, area: bool, width: f32, look: Look) {
     if vals.len() < 2 {
         return;
     }
     let pts = project(vals, b, lo, hi);
+    if look.dots {
+        if area {
+            dot_area(window, b, &pts, color.opacity(0.5));
+        }
+        if look.dotted_line {
+            dotted_polyline(window, &pts, width + 0.4, 3., color);
+        } else {
+            stroke_polyline(window, &pts, width, color);
+        }
+        return;
+    }
     if area {
         let bottom = b.origin.y + b.size.height;
         let mut poly = Vec::with_capacity(pts.len() + 2);
@@ -99,7 +209,13 @@ fn paint_series(window: &mut Window, b: Bounds<Pixels>, vals: &[f32], lo: f32, h
 }
 
 fn label(s: String) -> gpui::Div {
-    div().text_size(px(10.)).text_color(text_dim()).child(s)
+    // Over dot-matrix fills the label gets a page-coloured backing.
+    let p = current();
+    div()
+        .text_size(px(10.))
+        .text_color(text_faint())
+        .when(p.dots, |d| d.px(px(2.)).rounded(px(2.)).bg(Hsla { a: 1., ..p.surface }))
+        .child(s)
 }
 
 pub fn line_chart(series: &[Series], h: f32, min: Option<f32>, max: Option<f32>, unit: &Option<String>, legend: bool, accent: Hsla) -> AnyElement {
@@ -112,15 +228,17 @@ pub fn line_chart(series: &[Series], h: f32, min: Option<f32>, max: Option<f32>,
     let u = unit.clone().unwrap_or_default();
     let painted = data.clone();
     // Colours are read now: paint runs outside the panel's palette scope.
-    let grid = border().opacity(0.7);
+    let dots = current().dots;
+    let grid = if dots { border_strong() } else { border().opacity(0.7) };
+    let look = Look { dots, dotted_line: false };
     let chart = canvas(
         |_, _, _| {},
         move |b, _, window, _| {
             for k in 0..=4 {
-                hline(window, b, b.origin.y + b.size.height * (k as f32 / 4.), grid);
+                hline(window, b, b.origin.y + b.size.height * (k as f32 / 4.), grid, dots);
             }
             for (vals, color, area) in &painted {
-                paint_series(window, b, vals, lo, hi, *color, *area, 1.6);
+                paint_series(window, b, vals, lo, hi, *color, *area, 1.6, look);
             }
         },
     )
@@ -160,16 +278,28 @@ pub fn line_chart(series: &[Series], h: f32, min: Option<f32>, max: Option<f32>,
 pub fn sparkline(values: &[f32], color: Hsla, h: f32, area: bool) -> AnyElement {
     let vals = values.to_vec();
     let (lo, hi) = auto_range(vals.iter().copied(), None, None);
+    let dots = current().dots;
+    let look = Look { dots, dotted_line: dots };
     div()
         .w_full()
         .h(px(h))
-        .child(canvas(|_, _, _| {}, move |b, _, window, _| paint_series(window, b, &vals, lo, hi, color, area, 1.3)).size_full())
+        .child(canvas(|_, _, _| {}, move |b, _, window, _| paint_series(window, b, &vals, lo, hi, color, area, 1.3, look)).size_full())
         .into_any_element()
 }
 
 pub fn bar_chart(bars: &[Bar], h: f32, unit: &Option<String>, horizontal: bool, accent: Hsla) -> AnyElement {
     let max = bars.iter().map(|b| b.value).fold(0f32, f32::max).max(1e-6);
     let u = unit.clone().unwrap_or_default();
+    // Dot themes: one colour per chart, bars as dot matrices.
+    let dots = current().dots;
+    let bar_col = |i: usize, b: &Bar| color_or(&b.color, if dots { palette(0, accent) } else { palette(i, accent) });
+    let bar_fill = move |col: Hsla| -> AnyElement {
+        if dots {
+            canvas(|_, _, _| {}, move |b, _, window, _| dot_fill(window, b, col, 3., 2.)).size_full().into_any_element()
+        } else {
+            div().size_full().bg(col).into_any_element()
+        }
+    };
     if horizontal {
         return div()
             .flex()
@@ -177,7 +307,7 @@ pub fn bar_chart(bars: &[Bar], h: f32, unit: &Option<String>, horizontal: bool, 
             .gap(px(5.))
             .w_full()
             .children(bars.iter().enumerate().map(|(i, b)| {
-                let col = color_or(&b.color, palette(i, accent));
+                let col = bar_col(i, b);
                 div()
                     .flex()
                     .flex_row()
@@ -191,7 +321,7 @@ pub fn bar_chart(bars: &[Bar], h: f32, unit: &Option<String>, horizontal: bool, 
                             .h(px(10.))
                             .rounded(px(3.))
                             .bg(surface2())
-                            .child(div().h_full().w(relative((b.value / max).clamp(0., 1.))).rounded(px(3.)).bg(col)),
+                            .child(div().h_full().w(relative((b.value / max).clamp(0., 1.))).rounded(px(3.)).overflow_hidden().child(bar_fill(col))),
                     )
                     .child(div().w(px(44.)).flex().justify_end().child(format!("{}{u}", fmt_num(b.value))))
             }))
@@ -206,7 +336,7 @@ pub fn bar_chart(bars: &[Bar], h: f32, unit: &Option<String>, horizontal: bool, 
         .w_full()
         .h(px(h))
         .children(bars.iter().enumerate().map(|(i, b)| {
-            let col = color_or(&b.color, palette(i, accent));
+            let col = bar_col(i, b);
             let bh = (b.value / max).clamp(0., 1.) * plot_h;
             div()
                 .flex_1()
@@ -216,8 +346,8 @@ pub fn bar_chart(bars: &[Bar], h: f32, unit: &Option<String>, horizontal: bool, 
                 .items_center()
                 .gap(px(2.))
                 .child(div().text_size(px(10.)).child(fmt_num(b.value)))
-                .child(div().w_full().h(px(bh.max(1.))).rounded_t(px(3.)).bg(col))
-                .child(div().h(px(14.)).w_full().overflow_hidden().flex().justify_center().text_size(px(10.)).text_color(text_dim()).child(b.label.clone()))
+                .child(div().w_full().h(px(bh.max(1.))).when(!dots, |d| d.rounded_t(px(3.))).overflow_hidden().child(bar_fill(col)))
+                .child(div().h(px(14.)).w_full().overflow_hidden().flex().justify_center().text_size(px(10.)).text_color(text_faint()).child(b.label.clone()))
         }))
         .into_any_element()
 }

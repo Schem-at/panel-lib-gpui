@@ -515,7 +515,7 @@ impl RenderOnce for Button {
                         let hover_style = style.hovered(self.outline, cx);
                         this.bg(hover_style.bg)
                             .border_color(hover_style.border)
-                            .text_color(crate::red_400())
+                            .text_color(hover_style.fg)
                     })
                     .active(|this| {
                         let active_style = style.active(self.outline, cx);
@@ -693,7 +693,7 @@ impl ButtonVariant {
     fn border_color(&self, bg: Hsla, outline: bool, cx: &mut App) -> Hsla {
         match self {
             ButtonVariant::Secondary => {
-                if outline {
+                if outline || cx.theme().flat_controls {
                     cx.theme().border
                 } else {
                     bg
@@ -828,7 +828,11 @@ impl ButtonVariant {
             }
         };
 
-        let border = self.border_color(bg, outline, cx);
+        let border = if cx.theme().flat_controls && matches!(self, ButtonVariant::Secondary) {
+            cx.theme().foreground
+        } else {
+            self.border_color(bg, outline, cx)
+        };
         let fg = match self {
             ButtonVariant::Link => cx.theme().link_hover,
             _ => self.text_color(outline, cx),

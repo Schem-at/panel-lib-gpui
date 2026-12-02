@@ -11,11 +11,13 @@ use std::{
 mod color;
 mod registry;
 mod schema;
+mod scope;
 mod theme_color;
 
 pub use color::*;
 pub use registry::*;
 pub use schema::*;
+pub use scope::ScopedTheme;
 pub use theme_color::*;
 
 pub fn init(cx: &mut App) {
@@ -73,6 +75,9 @@ pub struct Theme {
     pub tile_shadow: bool,
     /// The border radius of the tile panel, default is 0px.
     pub tile_radius: Pixels,
+    /// Flat controls: secondary buttons are outlined, and hovering darkens the outline instead of the fill.
+    #[serde(default)]
+    pub flat_controls: bool,
 }
 
 impl Default for Theme {
@@ -202,6 +207,7 @@ impl From<&ThemeColor> for Theme {
             tile_grid_size: px(8.),
             tile_shadow: true,
             tile_radius: px(0.),
+            flat_controls: false,
             colors: *colors,
             light_theme: Rc::new(ThemeConfig::default()),
             dark_theme: Rc::new(ThemeConfig::default()),

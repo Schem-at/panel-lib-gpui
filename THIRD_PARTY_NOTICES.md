@@ -8,6 +8,7 @@ panel-lib-gpui is MIT-licensed (see LICENSE). It includes or links the following
 | [gpui-component](https://github.com/longbridge/gpui-component) (Longbridge) | `native/vendor/gpui-component`, with local patches | Apache-2.0 (`native/vendor/gpui-component/LICENSE-APACHE`) |
 | [xattr](https://github.com/Stebalien/xattr) | `native/vendor/xattr`, with local patches | MIT or Apache-2.0 (`native/vendor/xattr/LICENSE-*`) |
 | [Inter](https://rsms.me/inter/) font | `native/crates/panel_host/assets/fonts` | SIL Open Font License 1.1 (`LICENSE-Inter.txt`) |
+| [OpenMono](https://openmono.com) (Anomaly; built on Iosevka) | `native/crates/panel_host/assets/fonts`, subset to Latin and symbols | SIL OFL 1.1 (`LICENSE-OpenMono.txt`) |
 | [Font Awesome Free](https://fontawesome.com/) solid font | `native/crates/panel_host/assets/fonts` | SIL OFL 1.1 for the font, CC BY 4.0 for the icons (`LICENSE-Font-Awesome.txt`) |
 
 The native library also links other Rust crates from crates.io under their own (mostly MIT / Apache-2.0) licences;

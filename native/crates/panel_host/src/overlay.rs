@@ -447,6 +447,7 @@ impl Overlay {
     }
 
     fn render_panel_inner(&mut self, p: &PanelSpec, accent: Hsla, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let pal = crate::style::current();
         let pos = self.positions.get(&p.id).copied().unwrap_or(point(px(64.), px(64.)));
         let id = p.id.clone();
         let ctx = Ctx { model: self.model.clone(), panel: id.clone(), accent };
@@ -462,10 +463,11 @@ impl Overlay {
             .occlude()
             .bg(surface())
             .text_color(text())
+            .font_family(pal.font)
             .border_1()
             .border_color(if dragging { accent } else { border() })
             .rounded(px(crate::style::radius()))
-            .shadow_lg()
+            .when(!pal.flat, |d| d.shadow_lg())
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -499,7 +501,11 @@ impl Overlay {
                             cx.notify();
                         }
                     }))
-                    .child(div().w(px(3.)).h(px(14.)).mr(px(8.)).rounded(px(2.)).bg(accent))
+                    .child(if pal.caps_labels {
+                        div().size(px(6.)).mr(px(9.)).flex_none().rounded_full().bg(accent)
+                    } else {
+                        div().w(px(3.)).h(px(14.)).mr(px(8.)).rounded(px(2.)).bg(accent)
+                    })
                     .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(crate::widgets::rich(&p.title)))
                     .child(
                         Button::new(SharedString::from(format!("panel-dock:{id}")))
@@ -529,22 +535,44 @@ impl Overlay {
             )
             .child(
                 div()
-                    .id(SharedString::from(format!("panel-body:{id}")))
-                    .p(px(10.))
+                    .relative()
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .max_h(px(p.h))
-                    .overflow_y_scroll()
-                    .children(body),
+                    .when(pal.dots, |d| d.child(crate::charts::dot_grid(text().opacity(0.09), 18.)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("panel-body:{id}")))
+                            .w_full()
+                            .p(px(10.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .max_h(px(p.h))
+                            .overflow_y_scroll()
+                            .children(body),
+                    ),
             )
             .into_any_element()
     }
 
-    fn render_menu(&self, m: &MenuSpec, cx: &mut Context<Self>) -> AnyElement {
+    /// A mod's dropdown, in the mod's theme.
+    fn render_menu(&self, m: &MenuSpec, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let Some(spec) = m.theme.as_ref() else { return self.render_menu_inner(m, cx) };
+        let pal = crate::style::Palette::from_spec(spec, accent);
+        let el = crate::style::scoped(pal, || self.render_menu_inner(m, cx));
+        crate::theme_scope::ThemeScope::new(el, &pal, cx).into_any_element()
+    }
+
+    fn render_menu_inner(&self, m: &MenuSpec, cx: &mut Context<Self>) -> AnyElement {
+        let pal = crate::style::current();
         let items = m.items.iter().enumerate().map(|(i, it)| {
             if it.separator {
-                return div().h(px(1.)).my(px(4.)).bg(border()).into_any_element();
+                return if pal.flat {
+                    div().h(px(1.)).my(px(4.)).border_t_1().border_dashed().border_color(border()).into_any_element()
+                } else {
+                    div().h(px(1.)).my(px(4.)).bg(border()).into_any_element()
+                };
             }
             let id = it.id.clone();
             div()
@@ -557,9 +585,10 @@ impl Overlay {
                 .gap(px(8.))
                 .child(div().w(px(12.)).child(if it.checked == Some(true) { "✓" } else { "" }))
                 .child(crate::widgets::rich(&it.label))
-                .when(!it.enabled, |d| d.text_color(text_dim()))
+                .when(!it.enabled, |d| d.text_color(text_faint()))
                 .when(it.enabled, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(surface2())).on_click(cx.listener(move |this, _, _, cx| {
+                    let hover_bg = if pal.flat { surface3() } else { surface2() };
+                    d.cursor_pointer().hover(move |s| s.bg(hover_bg)).on_click(cx.listener(move |this, _, _, cx| {
                         this.emit(cx, UiEvent::new("menu", id.clone()));
                         this.open_menu = None;
                         cx.notify();
@@ -574,11 +603,13 @@ impl Overlay {
             .left_0()
             .min_w(px(210.))
             .occlude()
-            .bg(surface())
+            .bg(if pal.flat { surface2() } else { surface() })
+            .text_color(text())
+            .font_family(pal.font)
             .border_1()
             .border_color(border())
             .rounded(px(6.))
-            .shadow_lg()
+            .map(|d| if pal.flat { d.shadow_md() } else { d.shadow_lg() })
             .py(px(4.))
             .flex()
             .flex_col()
@@ -614,7 +645,7 @@ impl Overlay {
                         .when_some(m.accent.as_deref().and_then(parse_hex), |d, a| d.text_color(a))
                         .child(crate::widgets::rich(&m.title)),
                 )
-                .when(open, |d| d.child(deferred(self.render_menu(m, cx)).with_priority(4)))
+                .when(open, |d| d.child(deferred(self.render_menu(m, accent, cx)).with_priority(4)))
         });
         div()
             .id("toolbar")
@@ -639,7 +670,16 @@ impl Overlay {
             .into_any_element()
     }
 
-    fn render_modal(&self, m: &ModalSpec, cx: &mut Context<Self>) -> AnyElement {
+    /// The confirm dialog, in the asking mod's theme.
+    fn render_modal(&self, m: &ModalSpec, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let Some(spec) = m.theme.as_ref() else { return self.render_modal_inner(m, cx) };
+        let pal = crate::style::Palette::from_spec(spec, accent);
+        let el = crate::style::scoped(pal, || self.render_modal_inner(m, cx));
+        crate::theme_scope::ThemeScope::new(el, &pal, cx).into_any_element()
+    }
+
+    fn render_modal_inner(&self, m: &ModalSpec, cx: &mut Context<Self>) -> AnyElement {
+        let pal = crate::style::current();
         let (yes_id, no_id) = (m.id.clone(), m.id.clone());
         let confirm = Button::new("modal-confirm").label(m.confirm.clone()).small();
         let confirm = if m.danger { confirm.danger() } else { confirm.primary() };
@@ -648,23 +688,25 @@ impl Overlay {
             .absolute()
             .size_full()
             .occlude()
-            .bg(hsla(0., 0., 0., 0.55))
+            .bg(if pal.flat && !pal.is_dark() { hsla(0., 0., 0.06, 0.32) } else { hsla(0., 0., 0., 0.55) })
             .flex()
             .items_center()
             .justify_center()
             .child(
                 div()
                     .w(px(380.))
-                    .bg(surface())
+                    .bg(if pal.flat { surface2() } else { surface() })
+                    .text_color(text())
+                    .font_family(pal.font)
                     .border_1()
                     .border_color(border())
-                    .rounded(px(10.))
-                    .shadow_lg()
+                    .rounded(px(if pal.flat { pal.radius } else { 10. }))
+                    .map(|d| if pal.flat { d.shadow_md() } else { d.shadow_lg() })
                     .p(px(16.))
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(m.title.clone()))
+                    .child(div().text_size(px(15.)).font_weight(strong()).child(m.title.clone()))
                     .child(div().text_color(text_dim()).child(m.message.clone()))
                     .child(
                         div()
@@ -764,7 +806,7 @@ impl Render for Overlay {
             }
         }
         let toolbar = self.render_toolbar(&tree, accent, cx);
-        let modal = tree.modal.as_ref().map(|m| self.render_modal(m, cx));
+        let modal = tree.modal.as_ref().map(|m| self.render_modal(m, accent, cx));
         let guide = self.render_guide(accent, viewport);
         let entity = cx.entity();
         div()

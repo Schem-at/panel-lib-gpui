@@ -36,7 +36,34 @@ impl Ctx {
     }
 }
 
-const MONO: &str = "Menlo";
+/// A section label: small capitals; in themes with caps labels, tracked and led by an accent dot.
+pub fn section_label(s: &str, accent: Hsla) -> AnyElement {
+    if !current().caps_labels {
+        return div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(text_dim()).child(rich(&s.to_uppercase())).into_any_element();
+    }
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(7.))
+        .child(div().size(px(5.)).flex_none().rounded_full().bg(accent))
+        .child(tracked(&s.to_uppercase(), 1.4).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(text_dim()))
+        .into_any_element()
+}
+
+/// Text with extra letter spacing (gpui has none): one box per character, [t] px apart.
+pub fn tracked(s: &str, t: f32) -> gpui::Div {
+    div().flex().flex_row().children(s.chars().map(|c| div().mr(px(t)).child(if c == ' ' { "\u{a0}".to_string() } else { c.to_string() })))
+}
+
+/// Small capitals for column headers and stat labels (tracked in caps-label themes).
+fn small_caps(s: &str, size: f32) -> AnyElement {
+    if current().caps_labels {
+        tracked(&s.to_uppercase(), 1.1).text_size(px(size)).into_any_element()
+    } else {
+        div().text_size(px(size)).child(s.to_uppercase()).into_any_element()
+    }
+}
 /// Font Awesome 6 Free Solid, loaded by the host; icon glyphs live in the private-use area.
 pub const ICON_FONT: &str = "Font Awesome 6 Free";
 
@@ -102,29 +129,31 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
     match node {
         Node::Text { s, dim, bold, center, truncate, mono, size, color } => div()
             .when(*dim, |d| d.text_color(text_dim()))
-            .when(*bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .when(*bold, |d| d.font_weight(strong()))
             .when(*center, |d| d.w_full().text_center().when(has_icon(s), |d| d.flex().justify_center()))
             .when(*truncate, |d| d.w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis())
             .when_some(color.as_deref().and_then(parse_hex), |d, c| d.text_color(c))
-            .when(*mono, |d| d.font_family(MONO).text_size(px(12.)))
+            .when(*mono, |d| d.font_family(mono_font()).text_size(px(12.)))
             .when_some(*size, |d, s| d.text_size(px(s)))
             .child(rich(s))
             .into_any_element(),
         Node::Heading { s, level } => match level.unwrap_or(2) {
-            1 => div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(rich(s)).into_any_element(),
-            3 => div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(text_dim()).child(rich(&s.to_uppercase())).into_any_element(),
-            _ => div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(rich(s)).into_any_element(),
+            1 => div().text_size(px(20.)).font_weight(strong()).child(rich(s)).into_any_element(),
+            3 => section_label(s, accent),
+            _ => div().text_size(px(15.)).font_weight(strong()).child(rich(s)).into_any_element(),
         },
         Node::Tag { s, kind } => {
             let col = match kind.as_deref() {
                 Some("success") => green(),
                 Some("danger") => red(),
                 Some("warning") => amber(),
+                // Flat themes keep the accent for emphasis: plain tags and badges are neutral.
+                _ if current().flat => text_dim(),
                 _ => accent,
             };
             pill(s, col)
         }
-        Node::Badge { s, color } => pill(s, color_or(color, accent)),
+        Node::Badge { s, color } => pill(s, color_or(color, if current().flat { text_dim() } else { accent })),
         Node::KeyValue { k, v, color } => div()
             .flex()
             .flex_row()
@@ -149,14 +178,14 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                     div()
                         .h(px(6.))
                         .w_full()
-                        .rounded_full()
-                        .bg(surface2())
-                        .child(div().h_full().w(relative(value.clamp(0., 1.))).rounded_full().bg(col)),
+                        .map(|d| if current().flat { d.rounded(px(2.)).bg(surface3()) } else { d.rounded_full().bg(surface2()) })
+                        .child(div().h_full().w(relative(value.clamp(0., 1.))).map(|d| if current().flat { d.rounded(px(2.)) } else { d.rounded_full() }).bg(col)),
                 )
                 .into_any_element()
         }
         Node::Stat { label, value, delta, good, trend, color } => {
             let col = color_or(color, accent);
+            let value_col = if color.is_none() && current().accent == accent { current().accent_text } else { col };
             div()
                 .flex()
                 .flex_col()
@@ -167,14 +196,14 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .border_1()
                 .border_color(border())
                 .min_w_0()
-                .child(div().text_size(px(10.)).text_color(text_dim()).child(label.to_uppercase()))
+                .child(div().text_color(text_dim()).child(small_caps(label, 10.)))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_end()
                         .gap(px(6.))
-                        .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(col).child(value.clone()))
+                        .child(div().text_size(px(19.)).font_weight(strong()).text_color(value_col).child(value.clone()))
                         .when_some(delta.clone(), |d, dl| {
                             let dc = match good {
                                 Some(true) => green(),
@@ -187,7 +216,13 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .when(trend.len() > 1, |d| d.child(charts::sparkline(trend, col, 24., true)))
                 .into_any_element()
         }
-        Node::Separator => div().h(px(1.)).w_full().bg(border()).into_any_element(),
+        Node::Separator => {
+            if current().flat {
+                div().h(px(1.)).w_full().border_t_1().border_dashed().border_color(border()).into_any_element()
+            } else {
+                div().h(px(1.)).w_full().bg(border()).into_any_element()
+            }
+        }
         Node::Space { h } => div().h(px(*h)).into_any_element(),
         Node::Spacer => div().flex_1().into_any_element(),
         Node::Row { children, gap, justify } => {
@@ -246,12 +281,10 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             .gap(px(8.))
             .p(px(10.))
             .rounded(px(8.))
-            .bg(surface2().opacity(0.6))
+            .bg(if current().flat { surface2() } else { surface2().opacity(0.6) })
             .border_1()
             .border_color(border())
-            .when_some(title.clone(), |d, t| {
-                d.child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(text_dim()).child(t.to_uppercase()))
-            })
+            .when_some(title.clone(), |d, t| d.child(section_label(&t, accent)))
             .children(render_nodes(children, ctx, window, cx))
             .into_any_element(),
         Node::Collapsible { id, title, open, children } => {
@@ -322,6 +355,8 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             let b = match w { Some(w) => b.w(px(*w)), None => b };
             let b = match variant.as_deref() {
                 Some("primary") => b.primary(),
+                // Flat themes: destructive buttons are outlined, so the filled accent stays the one strong mark.
+                Some("danger") if current().flat => b.danger().outline(),
                 Some("danger") => b.danger(),
                 Some("success") => b.success(),
                 Some("warning") => b.warning(),
@@ -436,8 +471,8 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .rounded(px(6.))
                 .border_1()
                 .border_color(if *selected { accent } else { border() })
-                .bg(if *selected { accent.opacity(0.12) } else { surface2().opacity(0.6) })
-                .hover(move |s| s.border_color(accent).bg(surface2()))
+                .bg(if *selected { accent.opacity(0.12) } else if current().flat { surface2() } else { surface2().opacity(0.6) })
+                .map(|d| if current().flat { let hc = text(); d.hover(move |s| s.border_color(hc)) } else { d.hover(move |s| s.border_color(accent).bg(surface2())) })
                 .cursor_pointer()
                 .when_some(*w, |d, w| d.w(px(w)).flex_none())
                 .when_some(tooltip.clone(), |d, t| d.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx)))
@@ -551,11 +586,11 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .overflow_y_scroll()
                 .track_scroll(&handle)
                 .rounded(px(6.))
-                .bg(gpui::black().opacity(0.35))
+                .bg(if current().is_dark() { gpui::black().opacity(0.35) } else { surface2() })
                 .border_1()
                 .border_color(border())
                 .p(px(6.))
-                .font_family(MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .children(lines.iter().map(|l| {
                     let col = match l.kind.as_deref() {
@@ -586,7 +621,7 @@ fn pill(s: &str, col: Hsla) -> AnyElement {
         .py(px(1.))
         .rounded(px(4.))
         .text_size(px(11.))
-        .bg(col.opacity(0.18))
+        .map(|d| if current().flat { d.border_1().border_color(col.opacity(0.4)).bg(col.opacity(0.06)) } else { d.bg(col.opacity(0.18)) })
         .text_color(col)
         .child(s.to_string())
         .into_any_element()
@@ -764,7 +799,7 @@ fn table(ctx: &Ctx, id: &str, columns: &[ColumnSpec], rows: &[Vec<String>], sele
                         })
                     })
                 })
-                .child(format!("{}{arrow}", c.label))
+                .child(small_caps(&format!("{}{arrow}", c.label), 10.5))
         }))
 ;
     let events = ctx.model.read(cx).events.clone();
@@ -781,8 +816,8 @@ fn table(ctx: &Ctx, id: &str, columns: &[ColumnSpec], rows: &[Vec<String>], sele
             .py(px(3.))
             .rounded(px(3.))
             .text_size(px(12.))
-            .when(n % 2 == 1, |d| d.bg(surface2().opacity(0.5)))
-            .when(selected == Some(ri), |d| d.bg(accent.opacity(0.22)))
+            .when(n % 2 == 1 && !current().flat, |d| d.bg(surface2().opacity(0.5)))
+            .when(selected == Some(ri), |d| d.bg(accent.opacity(if current().flat { 0.08 } else { 0.22 })))
             .hover(|s| s.bg(surface3()))
             .cursor_pointer()
             .on_click(move |_, _, _| ev.borrow_mut().push(crate::protocol::UiEvent::new("select", f.clone()).with(ri)))

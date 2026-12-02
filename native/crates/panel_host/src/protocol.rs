@@ -31,6 +31,29 @@ pub struct ThemeSpec {
     pub text_dim: Option<String>,
     pub radius: Option<f32>,
     pub opacity: Option<f32>,
+    /// A bundled font family for the mod's text ("Inter", "OpenMono").
+    pub font: Option<String>,
+    /// Weight of titles, headings and bold text (default 600).
+    pub title_weight: Option<f32>,
+    /// Stronger hairline: hovered outlines and emphasised rules.
+    pub border_strong: Option<String>,
+    /// Faintest text: axis labels, placeholders.
+    pub text_faint: Option<String>,
+    /// Fill of primary buttons (default: the accent) and its hover.
+    pub accent_fill: Option<String>,
+    pub accent_fill_hover: Option<String>,
+    /// Accent used for text (default: the accent).
+    pub accent_text: Option<String>,
+    pub positive: Option<String>,
+    pub negative: Option<String>,
+    /// Chart series colours (default: the accent, then a fixed set).
+    pub series: Vec<String>,
+    /// Flat surfaces: no panel shadow, outlined controls whose outline darkens on hover, dashed dividers.
+    pub flat: bool,
+    /// Dot identity: dot-grid panel backgrounds, dot-matrix chart fills, dotted sparklines.
+    pub dots: bool,
+    /// Section labels as small tracked capitals with a leading accent dot.
+    pub caps_labels: bool,
 }
 
 #[derive(Deserialize, Clone, PartialEq, Debug)]
@@ -40,6 +63,9 @@ pub struct MenuSpec {
     /// The mod's accent: tints the menu title.
     #[serde(default)]
     pub accent: Option<String>,
+    /// The mod's theme for its dropdown.
+    #[serde(default)]
+    pub theme: Option<ThemeSpec>,
     #[serde(default)]
     pub items: Vec<MenuItemSpec>,
 }
@@ -569,6 +595,9 @@ pub struct ModalSpec {
     pub cancel: String,
     #[serde(default)]
     pub danger: bool,
+    /// The asking mod's theme (None: the default look).
+    #[serde(default)]
+    pub theme: Option<ThemeSpec>,
 }
 
 fn confirm_label() -> String {

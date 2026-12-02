@@ -9,6 +9,7 @@ use crate::{
 use gpui::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels,
     Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, px,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::{
     IconName,
@@ -76,6 +77,13 @@ impl Panel for DockPanel {
                 }),
         ])
     }
+    /// The owning mod's theme also styles the tab group while this panel is the active tab.
+    fn theme(&self, cx: &App) -> Option<gpui_component::Theme> {
+        let tree = &self.model.read(cx).tree;
+        let spec = tree.panels.iter().find(|p| p.id == self.id)?.theme.as_ref()?;
+        let accent = tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
+        Some(crate::theme_scope::theme_for(&crate::style::Palette::from_spec(spec, accent), cx))
+    }
     fn on_added_to(&mut self, tab_panel: WeakEntity<TabPanel>, _: &mut Window, _: &mut Context<Self>) {
         self.tab_panel = Some(tab_panel);
     }
@@ -98,14 +106,22 @@ impl Render for DockPanel {
                     render_nodes(&p.body, &ctx, window, cx)
                 })
                 .unwrap_or_default();
+            let pal = current();
             div()
-                .id(SharedString::from(format!("dock-body:{}", self.id)))
                 .size_full()
+                .relative()
                 .bg(surface())
                 .text_color(text())
+                .font_family(pal.font)
                 .text_size(px(13.))
-                .overflow_y_scroll()
-                .child(div().p(px(10.)).flex().flex_col().gap(px(8.)).children(body))
+                .when(pal.dots, |d| d.child(crate::charts::dot_grid(text().opacity(0.09), 18.)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("dock-body:{}", self.id)))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(div().p(px(10.)).flex().flex_col().gap(px(8.)).children(body)),
+                )
                 .into_any_element()
         };
         match pal {

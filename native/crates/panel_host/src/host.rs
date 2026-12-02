@@ -110,6 +110,10 @@ impl Host {
                 std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/fa-solid-900.ttf")),
+                // OpenMono (SIL OFL 1.1), subset to Latin and symbols, for themes that ask for it.
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/OpenMono-Regular.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/OpenMono-Medium.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/OpenMono-SemiBold.ttf")),
             ];
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 log::warn!("bundled fonts failed to load: {e}");

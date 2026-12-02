@@ -75,6 +75,12 @@ pub trait Panel: EventEmitter<PanelEvent> + Render + Focusable {
         None
     }
 
+    /// A theme for the tab group while this panel is its active tab (tab bar, toolbar and frame); None keeps the
+    /// global theme.
+    fn theme(&self, cx: &App) -> Option<crate::Theme> {
+        None
+    }
+
     /// The suffix of the panel title, default is `None`.
     ///
     /// This is used to add a suffix element to the panel title.
@@ -172,6 +178,7 @@ pub trait PanelView: 'static + Send + Sync {
     fn title(&self, window: &mut Window, cx: &mut App) -> AnyElement;
     fn title_suffix(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
     fn title_style(&self, cx: &App) -> Option<TitleStyle>;
+    fn theme(&self, cx: &App) -> Option<crate::Theme>;
     fn closable(&self, cx: &App) -> bool;
     fn zoomable(&self, cx: &App) -> Option<PanelControl>;
     fn visible(&self, cx: &App) -> bool;
@@ -213,6 +220,10 @@ impl<T: Panel> PanelView for Entity<T> {
 
     fn title_style(&self, cx: &App) -> Option<TitleStyle> {
         self.read(cx).title_style(cx)
+    }
+
+    fn theme(&self, cx: &App) -> Option<crate::Theme> {
+        self.read(cx).theme(cx)
     }
 
     fn closable(&self, cx: &App) -> bool {

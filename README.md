@@ -41,10 +41,19 @@ class Wayfinder : PanelLibGpuiEntrypoint {
 }
 ```
 
-`Theme` fields: `accent`, `surface`, `surfaceAlt`, `surfaceRaised`, `border`, `text`, `textDim`, `radius`, `opacity`.
+`Theme` fields: `accent`, `surface`, `surfaceAlt`, `surfaceRaised`, `border`, `text`, `textDim`, `radius`, `opacity`,
+and for fuller looks `font` ("Inter" or the bundled "OpenMono"), `titleWeight`, `borderStrong`, `textFaint`, `accentFill`,
+`accentFillHover`, `accentText`, `positive`, `negative`, `series` (chart colours) and three style switches: `flat`
+(no panel shadow, outlined buttons whose outline darkens on hover, dashed dividers), `dots` (dot-grid backgrounds,
+dot-matrix chart fills, dotted sparklines) and `capsLabels` (tracked small-capital section labels led by an accent dot).
 Unset fields fall back to the default dark theme. Unset surfaces are derived from `surface` (lighter steps on a dark
-surface, darker on a light one). The toolbar, dock tab bars and confirm dialogs use the default look. A mod's toolbar
-menu title is tinted with its accent.
+surface, darker on a light one). A mod's toolbar menu, its docked tab groups (while one of its panels is the active
+tab) and dialogs it opens with `mod.confirm` use its theme; the shared toolbar keeps the default look.
+
+`Theme.OPENSCHEMATIC` and `Theme.OPENSCHEMATIC_DARK` are a flat, documentation-like look in OpenMono with a single red
+accent, built from these switches.
+
+![OpenSchematic light: panels, dock, menu and dialog, before and after](docs/media/openschematic/compare-light.png)
 
 ## Example apps
 

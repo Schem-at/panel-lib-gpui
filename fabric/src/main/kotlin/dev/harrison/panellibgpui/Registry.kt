@@ -25,7 +25,8 @@ internal object Registry : PanelLibGpuiApi {
         for (c in cmds) runCatching { Native.command(c) }.onFailure { PanelLibGpui.LOG.error("layout command failed", it) }
     }
 
-    class Modal(val id: String, val title: String, val message: String, val confirm: String, val danger: Boolean, val onConfirm: () -> Unit)
+    class Modal(val id: String, val title: String, val message: String, val confirm: String, val danger: Boolean, val onConfirm: () -> Unit,
+                val theme: Theme? = null)
 
     class MenuItem(val label: String, val visible: () -> Boolean, val enabled: () -> Boolean, val action: () -> Unit, val separator: Boolean = false)
 
@@ -34,6 +35,9 @@ internal object Registry : PanelLibGpuiApi {
         val panelIds = ArrayList<String>()
         val items = ArrayList<MenuItem>()
         val hooks = ArrayList<Pair<() -> Boolean, () -> Unit>>()
+
+        override fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, onConfirm: () -> Unit) =
+            Registry.confirm(title, message, confirmLabel, danger, theme, onConfirm)
 
         override fun panel(id: String, title: String, width: Float, height: Float, dock: Dock, listed: Boolean, icon: String?,
                            content: Ui.() -> Unit): PanelHandle {
@@ -87,8 +91,10 @@ internal object Registry : PanelLibGpuiApi {
         panels[top]?.close() ?: return false
         return true
     }
-    override fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, onConfirm: () -> Unit) {
-        modal = Modal("modal-" + (++modalSeq), title, message, confirmLabel, danger, onConfirm)
+    override fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, onConfirm: () -> Unit) =
+        confirm(title, message, confirmLabel, danger, null, onConfirm)
+    fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, theme: Theme?, onConfirm: () -> Unit) {
+        modal = Modal("modal-" + (++modalSeq), title, message, confirmLabel, danger, onConfirm, theme)
     }
     fun openPanels(): List<String> = panels.values.filter { it.isOpen }.map { it.id }
     override fun closeAllPanels() { panels.values.toList().forEach { it.close() } }
@@ -122,7 +128,7 @@ internal object Registry : PanelLibGpuiApi {
                 next["menu:$id"] = { _ -> it.action() }
             }
             mapOf("id" to m.id, "title" to (if (m.icon != null) "${m.icon}  ${m.name}" else m.name), "items" to items,
-                "accent" to m.theme.accent)
+                "accent" to (m.theme.accentText ?: m.theme.accent), "theme" to m.theme.takeIf { it != Theme.DEFAULT }?.let(::themeJson))
         }
         val panelNodes = panels.values.filter { it.isOpen }.map { p ->
             val ui = Ui(p.id, ArrayList(), next)
@@ -141,7 +147,8 @@ internal object Registry : PanelLibGpuiApi {
             "status" to (status ?: if (gameFocus) "Game focus · Esc returns to the UI" else "J toggles overlay · click the game to play · Esc goes back"),
             "menus" to menus,
             "panels" to panelNodes,
-            "modal" to m?.let { mapOf("id" to it.id, "title" to it.title, "message" to it.message, "confirm" to it.confirm, "danger" to it.danger) },
+            "modal" to m?.let { mapOf("id" to it.id, "title" to it.title, "message" to it.message, "confirm" to it.confirm, "danger" to it.danger,
+                "theme" to it.theme?.takeIf { t -> t != Theme.DEFAULT }?.let(::themeJson)) },
         )
         handlers = next
         return Json.write(tree)
@@ -152,7 +159,10 @@ internal object Registry : PanelLibGpuiApi {
 
     private fun themeJson(t: Theme) = mapOf("accent" to t.accent, "surface" to t.surface, "surface_alt" to t.surfaceAlt,
         "surface_raised" to t.surfaceRaised, "border" to t.border, "text" to t.text, "text_dim" to t.textDim, "radius" to t.radius,
-        "opacity" to t.opacity)
+        "opacity" to t.opacity, "font" to t.font, "title_weight" to t.titleWeight, "border_strong" to t.borderStrong,
+        "text_faint" to t.textFaint, "accent_fill" to t.accentFill, "accent_fill_hover" to t.accentFillHover, "accent_text" to t.accentText,
+        "positive" to t.positive, "negative" to t.negative, "series" to (t.series ?: emptyList()), "flat" to t.flat, "dots" to t.dots,
+        "caps_labels" to t.capsLabels)
 
     fun dispatch(json: String) {
         val arr = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return
