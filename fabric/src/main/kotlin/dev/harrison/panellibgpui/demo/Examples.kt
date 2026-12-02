@@ -22,6 +22,7 @@ import kotlin.math.*
 class Examples : PanelLibGpuiEntrypoint {
     override fun init(api: PanelLibGpuiApi) {
         if (!demosEnabled()) return
+        if (Preview.enabled()) { Preview.init(api); return }
         Wayfinder.init(api)
         Ledger.init(api)
         Tickwatch.init(api)
