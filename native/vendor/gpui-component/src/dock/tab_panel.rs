@@ -1201,7 +1201,10 @@ impl Render for TabPanel {
             .size_full()
             .overflow_hidden()
             .bg(cx.theme().background)
-            .when(theme.is_some(), |this| this.font_family(cx.theme().font_family.clone()))
+            // A panel's own theme: its font, and its text colour for the single-panel title, which sets none itself.
+            .when(theme.is_some(), |this| {
+                this.font_family(cx.theme().font_family.clone()).text_color(cx.theme().foreground)
+            })
             .child(self.render_title_bar(&state, window, cx))
             .child(self.render_active_panel(&state, window, cx));
         match theme {
