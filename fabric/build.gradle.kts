@@ -48,10 +48,17 @@ val osTag = when { os.isMacOsX -> "macos"; os.isWindows -> "windows"; else -> "l
 val libName = when { os.isMacOsX -> "libpanel_host.dylib"; os.isWindows -> "panel_host.dll"; else -> "libpanel_host.so" }
 val generatedNatives = layout.buildDirectory.dir("generated/natives")
 
+// -PextraNatives=<dir>: also bundle prebuilt libraries for other platforms, laid out as
+// <dir>/natives/<os>-<arch>/<lib> (os: macos | linux | windows, arch: aarch64 | x86_64). The building platform's
+// library always comes from this build's cargo output.
+val extraNatives = (findProperty("extraNatives") as String?)?.let { file(it) }
 val copyNatives by tasks.registering(Copy::class) {
     dependsOn(rootProject.tasks.named("cargoBuild"))
-    from(nativeDir.resolve("target/$nativeProfile/$libName"))
-    into(generatedNatives.map { it.dir("natives/$osTag-$arch") })
+    from(nativeDir.resolve("target/$nativeProfile/$libName")) { into("natives/$osTag-$arch") }
+    if (extraNatives != null) {
+        from(extraNatives) { include("natives/*/*"); exclude("natives/$osTag-$arch/**") }
+    }
+    into(generatedNatives)
 }
 
 sourceSets.main { resources.srcDir(generatedNatives) }
@@ -109,4 +116,6 @@ publishing {
             from(components["java"])
         }
     }
+    // -PdistRepo=<dir>: publishAllToDist writes a Maven repository there (for hand-built multi-platform releases).
+    (findProperty("distRepo") as String?)?.let { dir -> repositories { maven { name = "dist"; url = uri(file(dir)) } } }
 }

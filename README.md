@@ -107,7 +107,10 @@ cd fabric && ./gradlew publishAllToMavenLocal
 
 Then depend on `dev.harrison:panel-lib-gpui-mc<minecraft version>:<version>` (`modImplementation` on 1.21.x,
 `implementation` on 26.x, plus `include`) and add a `panellib_gpui` entrypoint implementing `PanelLibGpuiEntrypoint`.
-Release jars currently bundle only the native library of the machine that built them.
+A build bundles the native library of the machine that builds it. For a jar that runs everywhere, build
+`panel_host` on each platform, lay the libraries out as `<dir>/natives/<os>-<arch>/<lib>` (`macos-aarch64`,
+`macos-x86_64`, `linux-x86_64`, `windows-x86_64`) and pass `-PextraNatives=<dir>`;
+`./gradlew publishAllToDist -PdistRepo=<dir>` writes a Maven repository instead of Maven local.
 
 ## Building and running
 

@@ -24,6 +24,12 @@ tasks.register("publishAllToMavenLocal") {
     buildableVersions.forEach { dependsOn(":$it:publishToMavenLocal") }
 }
 
+tasks.register("publishAllToDist") {
+    group = "publishing"
+    description = "Publishes every supported Minecraft version to the Maven repository at -PdistRepo=<dir>."
+    buildableVersions.forEach { dependsOn(":$it:publishModPublicationToDistRepository") }
+}
+
 // `./gradlew runClient` runs only the active version (a bare name would match every version's runClient).
 val activeVersion: String = (stonecutter.current ?: stonecutter.vcsVersion).project
 tasks.register("runClient") {
