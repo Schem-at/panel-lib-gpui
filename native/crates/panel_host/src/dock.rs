@@ -97,6 +97,8 @@ impl Render for DockPanel {
         let spec = self.model.read(cx).tree.panels.iter().find(|p| p.id == self.id).cloned();
         let accent = self.model.read(cx).tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
         let pal = spec.as_ref().and_then(|p| p.theme.as_ref()).map(|t| crate::style::Palette::from_spec(t, accent));
+        // A scroll without a height (widgets::fills) needs a definite body height to take the rest of the dock.
+        let fill = spec.as_ref().is_some_and(|p| crate::widgets::fills(&p.body));
         let build = |window: &mut Window, cx: &mut Context<Self>| {
             let accent = pal.map_or(accent, |p| p.accent);
             let body = spec
@@ -120,7 +122,7 @@ impl Render for DockPanel {
                         .id(SharedString::from(format!("dock-body:{}", self.id)))
                         .size_full()
                         .overflow_y_scroll()
-                        .child(div().p(px(10.)).flex().flex_col().gap(px(8.)).children(body)),
+                        .child(div().p(px(10.)).flex().flex_col().gap(px(8.)).when(fill, |d| d.h_full()).children(body)),
                 )
                 .into_any_element()
         };

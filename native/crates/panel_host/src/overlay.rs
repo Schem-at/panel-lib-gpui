@@ -369,6 +369,14 @@ impl Overlay {
                 None
             }
             Command::Profile { .. } => None,
+            Command::Focus { id } => {
+                let ok = self.model.update(cx, |m, cx| m.focus_input(&id, window, cx));
+                Some(if ok { "ok" } else { "missing" }.into())
+            }
+            Command::Blur => {
+                window.blur();
+                None
+            }
             Command::Export => {
                 let sides = self.actual_sides(cx);
                 let placements: serde_json::Map<String, serde_json::Value> = self
@@ -548,7 +556,8 @@ impl Overlay {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .max_h(px(p.h))
+                            // A scroll without a height fills the panel: give the body a definite height for it.
+                            .map(|d| if crate::widgets::fills(&p.body) { d.h(px(p.h)) } else { d.max_h(px(p.h)) })
                             .overflow_y_scroll()
                             .children(body),
                     ),
@@ -663,7 +672,12 @@ impl Overlay {
             .items_center()
             .px(px(8.))
             .gap(px(2.))
-            .child(div().text_color(accent).font_weight(FontWeight::SEMIBOLD).mr(px(10.)).child("panel-lib"))
+            .map(|d| match tree.brand.as_deref() {
+                Some("") => d.child(div().w(px(2.))),
+                b => d.child(
+                    div().text_color(accent).font_weight(FontWeight::SEMIBOLD).mr(px(10.)).child(crate::widgets::rich(b.unwrap_or("panel-lib"))),
+                ),
+            })
             .children(menus)
             .child(div().flex_1())
             .when_some(tree.status.clone(), |d, s| d.child(div().text_color(text_dim()).text_size(px(12.)).child(s)))

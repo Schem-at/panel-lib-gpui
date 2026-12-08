@@ -12,6 +12,9 @@ internal object Registry : PanelLibGpuiApi {
     private var modalSeq = 0
     private var accentHex = "#5b8def"
     private var status: String? = null
+    private var brand: String? = null
+    /** A text field to focus once it exists: (full widget id, frames left). */
+    private var pendingFocus: Pair<String, Int>? = null
     private var handlers: MutableMap<String, (UiEvent) -> Unit> = HashMap()
     /** Most recently opened last: fallback for "top panel" before the native side reports z-order. */
     private val openOrder = ArrayList<String>()
@@ -25,6 +28,24 @@ internal object Registry : PanelLibGpuiApi {
         for (c in cmds) runCatching { Native.command(c) }.onFailure { PanelLibGpui.LOG.error("layout command failed", it) }
     }
 
+    /** After the tree is set: retry a pending focusInput until the field has been drawn. */
+    fun flushFocus() {
+        val (id, left) = pendingFocus ?: return
+        if (!Native.isLoaded()) return
+        val r = runCatching { Native.command(Json.write(mapOf("op" to "focus", "id" to id))) }.getOrNull()
+        pendingFocus = if (r == "ok" || left <= 0) null else id to left - 1
+    }
+    fun focusInput(fullId: String) {
+        Overlay.openOverlay()
+        Overlay.exitGameFocus()
+        pendingFocus = fullId to 30
+    }
+
+    /** Offer a key to the mods' overlay key handlers; true when one consumed it. */
+    fun overlayKey(key: Int, mods: Int): Boolean = Registry.mods.values.any { m ->
+        m.keyHooks.any { h -> runCatching { h(key, mods) }.onFailure { t -> PanelLibGpui.LOG.error("overlay key handler threw", t) }.getOrDefault(false) }
+    }
+
     class Modal(val id: String, val title: String, val message: String, val confirm: String, val danger: Boolean, val onConfirm: () -> Unit,
                 val theme: Theme? = null)
 
@@ -35,6 +56,8 @@ internal object Registry : PanelLibGpuiApi {
         val panelIds = ArrayList<String>()
         val items = ArrayList<MenuItem>()
         val hooks = ArrayList<Pair<() -> Boolean, () -> Unit>>()
+        val keyHooks = ArrayList<(Int, Int) -> Boolean>()
+        override fun onOverlayKey(handler: (key: Int, mods: Int) -> Boolean) { keyHooks += handler }
 
         override fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, onConfirm: () -> Unit) =
             Registry.confirm(title, message, confirmLabel, danger, theme, onConfirm)
@@ -73,6 +96,7 @@ internal object Registry : PanelLibGpuiApi {
             queueCommand(Json.write(mapOf("op" to "dock", "panel" to id, "to" to to.wire)))
         }
         override fun onClose(callback: () -> Unit): PanelHandle { closeCallbacks += callback; return this }
+        override fun focusInput(widgetId: String) { open(); Registry.focusInput("$id/$widgetId") }
     }
 
     // ---- PanelLibGpuiApi ----
@@ -106,6 +130,8 @@ internal object Registry : PanelLibGpuiApi {
     override fun setAccent(hex: String) { accentHex = hex }
     override fun accent() = accentHex
     override fun setStatus(text: String?) { status = text }
+    override fun setToolbarBrand(label: String?) { brand = label }
+    override fun blurInput() { pendingFocus = null; queueCommand(Json.write(mapOf("op" to "blur"))) }
 
     fun cancelModal(): Boolean = (modal != null).also { modal = null }
     fun keepsOpen() = mods.values.any { m -> m.hooks.any { runCatching { it.first() }.getOrDefault(false) } }
@@ -144,6 +170,7 @@ internal object Registry : PanelLibGpuiApi {
             "accent" to accentHex,
             "cursor" to showCursor,
             "game_focus" to gameFocus,
+            "brand" to brand,
             "status" to (status ?: if (gameFocus) "Game focus · Esc returns to the UI" else "J toggles overlay · click the game to play · Esc goes back"),
             "menus" to menus,
             "panels" to panelNodes,

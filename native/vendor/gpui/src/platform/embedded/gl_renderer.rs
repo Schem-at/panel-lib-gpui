@@ -140,6 +140,8 @@ pub struct GlRenderer {
     path_vertices: Vec<f32>,
     cmds: Vec<Cmd>,
     failed: bool,
+    /// glGetTexLevelParameteriv (glow 0.16 has no wrapper): host texture sizes for cover-fit sprites.
+    get_tex_level_iv: Option<unsafe extern "system" fn(u32, i32, u32, *mut i32)>,
 }
 
 impl GlRenderer {
@@ -150,7 +152,11 @@ impl GlRenderer {
         atlas: Arc<GlAtlas>,
     ) -> Self {
         let gl = unsafe { glow::Context::from_loader_function(|s| loader(s)) };
+        let p = loader("glGetTexLevelParameteriv");
+        let get_tex_level_iv = (!p.is_null())
+            .then(|| unsafe { std::mem::transmute::<*const std::ffi::c_void, unsafe extern "system" fn(u32, i32, u32, *mut i32)>(p) });
         Self {
+            get_tex_level_iv,
             gl,
             atlas,
             gpu: None,
@@ -192,6 +198,40 @@ impl GlRenderer {
     }
 
     // ---------------------------------------------------------------- packing
+
+    /// Width and height of a host texture (binds it on the active unit; draw() restores the host's bindings).
+    unsafe fn host_texture_size(
+        gl: &glow::Context,
+        get: Option<unsafe extern "system" fn(u32, i32, u32, *mut i32)>,
+        tex: u32,
+    ) -> Option<(f32, f32)> {
+        let get = get?;
+        let tex = std::num::NonZeroU32::new(tex)?;
+        let (mut w, mut h) = (0, 0);
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(tex)));
+            get(glow::TEXTURE_2D, 0, glow::TEXTURE_WIDTH, &mut w);
+            get(glow::TEXTURE_2D, 0, glow::TEXTURE_HEIGHT, &mut h);
+        }
+        (w > 0 && h > 0).then_some((w as f32, h as f32))
+    }
+
+    /// Shrink a 0..1 UV rect (x, y, w, h; h may be negative for flipped textures) to the centred part of the texture
+    /// that has the box's aspect ratio.
+    fn cover_uv(uv: &mut [f32; 4], tex_aspect: f32, box_aspect: f32) {
+        if !(tex_aspect > 0. && box_aspect > 0.) {
+            return;
+        }
+        if tex_aspect > box_aspect {
+            let f = box_aspect / tex_aspect;
+            uv[0] += uv[2] * (1. - f) / 2.;
+            uv[2] *= f;
+        } else {
+            let f = tex_aspect / box_aspect;
+            uv[1] += uv[3] * (1. - f) / 2.;
+            uv[3] *= f;
+        }
+    }
 
     fn push4(data: &mut Vec<f32>, a: f32, b: f32, c: f32, d: f32) {
         data.extend_from_slice(&[a, b, c, d]);
@@ -287,16 +327,27 @@ impl GlRenderer {
                 }
                 PrimitiveBatch::PolychromeSprites { texture_id, sprites } => {
                     let base = Self::texel(data);
+                    // Host GL texture size, read once per batch (one texture per batch) if a sprite asks for cover-fit.
+                    let mut host_size: Option<Option<(f32, f32)>> = None;
                     for s in sprites {
                         let b = &s.bounds;
                         let m = &s.content_mask.bounds;
                         let r = &s.corner_radii;
                         let t = &s.tile.bounds;
+                        let mut uv = [t.origin.x.0 as f32, t.origin.y.0 as f32, t.size.width.0 as f32, t.size.height.0 as f32];
+                        if s.pad & 2 != 0 && texture_id.index & 0x8000_0000 != 0 {
+                            let size = *host_size.get_or_insert_with(|| unsafe {
+                                Self::host_texture_size(&self.gl, self.get_tex_level_iv, texture_id.index & 0x7fff_ffff)
+                            });
+                            if let Some((tw, th)) = size {
+                                Self::cover_uv(&mut uv, tw / th, b.size.width.0 / b.size.height.0.max(1.));
+                            }
+                        }
                         Self::push4(data, b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0);
                         Self::push4(data, m.origin.x.0, m.origin.y.0, m.size.width.0, m.size.height.0);
                         Self::push4(data, r.top_left.0, r.top_right.0, r.bottom_right.0, r.bottom_left.0);
-                        Self::push4(data, t.origin.x.0 as f32, t.origin.y.0 as f32, t.size.width.0 as f32, t.size.height.0 as f32);
-                        Self::push4(data, if s.grayscale { 1.0 } else { 0.0 }, s.opacity, s.pad as f32, 0.0);
+                        Self::push4(data, uv[0], uv[1], uv[2], uv[3]);
+                        Self::push4(data, if s.grayscale { 1.0 } else { 0.0 }, s.opacity, (s.pad & 1) as f32, 0.0);
                     }
                     self.cmds.push(Cmd::Instances { kind: Kind::Poly, base, stride: 5, count: sprites.len() as i32, texture: Some(texture_id) });
                 }

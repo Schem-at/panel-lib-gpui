@@ -3184,6 +3184,20 @@ impl Window {
     /// `flip_y` is for bottom-up images such as framebuffer colour attachments.
     /// `opaque` ignores the texture's alpha (framebuffer targets often leave it at 0).
     pub fn paint_gl_texture(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>, gl_texture: u32, flip_y: bool, opaque: bool) {
+        self.paint_gl_texture_fit(bounds, corner_radii, gl_texture, flip_y, opaque, false);
+    }
+
+    /// [Self::paint_gl_texture] with `cover`: scale the texture to fill `bounds` keeping its aspect ratio and crop
+    /// the overflow equally on both sides (the renderer reads the texture's size).
+    pub fn paint_gl_texture_fit(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        gl_texture: u32,
+        flip_y: bool,
+        opaque: bool,
+        cover: bool,
+    ) {
         self.invalidator.debug_assert_paint();
         if gl_texture == 0 {
             return;
@@ -3204,8 +3218,8 @@ impl Window {
         };
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            // Read by the embedded GL renderer as "force alpha to 1".
-            pad: opaque as u32,
+            // Read by the embedded GL renderer: bit 0 = force alpha to 1, bit 1 = cover-fit.
+            pad: opaque as u32 | (cover as u32) << 1,
             grayscale: false,
             bounds: bounds.map_origin(|origin| origin.floor()).map_size(|size| size.ceil()),
             content_mask,

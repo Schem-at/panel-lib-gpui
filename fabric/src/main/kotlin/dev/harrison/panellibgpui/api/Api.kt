@@ -26,6 +26,13 @@ interface PanelLibGpuiApi {
     fun accent(): String
     fun setStatus(text: String?)
     /**
+     * The label at the left of the shared toolbar (default "panel-lib"; Font Awesome glyphs render as icons). null
+     * restores the default, "" hides it. The toolbar is shared by every mod: the last call wins.
+     */
+    fun setToolbarBrand(label: String?)
+    /** Take keyboard focus away from any text input (see [PanelHandle.focusInput]). */
+    fun blurInput()
+    /**
      * Replace the whole layout: opens every listed panel. Each side is a list of tab groups (stacked as a
      * split); panels in [float] (and any other open panel) float. Sizes ("left"/"right"/"bottom") in px.
      */
@@ -136,6 +143,13 @@ interface ModHandle {
     /** A confirm dialog in this mod's theme. */
     fun confirm(title: String, message: String, confirmLabel: String = "Confirm", danger: Boolean = false, onConfirm: () -> Unit)
     fun frameHook(keepsOverlayOpen: () -> Boolean = { false }, hook: () -> Unit)
+    /**
+     * Keys while the overlay has focus and no text input takes them (Escape: always, even while typing).
+     * [handler] gets the GLFW key code and modifier bits for presses and repeats, and returns true to consume the
+     * key: it then reaches neither Minecraft nor the overlay's own Escape handling. Mods are asked in registration
+     * order until one consumes the key.
+     */
+    fun onOverlayKey(handler: (key: Int, mods: Int) -> Boolean)
     fun keybind(name: String, defaultKey: Int, action: () -> Unit)
 }
 
@@ -151,6 +165,11 @@ interface PanelHandle {
     /** Move the panel into a dock (joins that dock's first tab group) or float it. Opens it if closed. */
     fun dock(to: Dock)
     fun onClose(callback: () -> Unit): PanelHandle
+    /**
+     * Give keyboard focus to the text field [widgetId] of this panel (opens the panel and leaves game focus).
+     * Applied once the field has been drawn; gives up after about 30 frames if it never is.
+     */
+    fun focusInput(widgetId: String)
 }
 
 /** A widget event from the native side. */
@@ -187,26 +206,33 @@ class Ui internal constructor(
     fun badge(s: String, color: String? = null) = node("badge", "s" to s, "color" to color)
     fun keyValue(k: String, v: String, color: String? = null) = node("key_value", "k" to k, "v" to v, "color" to color)
     fun progress(value: Float, label: String? = null, color: String? = null) = node("progress", "value" to value, "label" to label, "color" to color)
-    /** A KPI tile: big value, optional delta (green when [good], red when not) and a sparkline trend. */
-    fun stat(label: String, value: String, delta: String? = null, good: Boolean? = null, trend: FloatArray? = null, color: String? = null) =
-        node("stat", "label" to label, "value" to value, "delta" to delta, "good" to good, "trend" to trend, "color" to color)
+    /**
+     * A KPI tile: big value, optional delta (green when [good], red when not) and a sparkline trend. The value is in
+     * the accent (in ink in flat themes) unless [color] is set, and is cut with an ellipsis when it does not fit;
+     * [compact] uses smaller text and padding for narrow tiles.
+     */
+    fun stat(label: String, value: String, delta: String? = null, good: Boolean? = null, trend: FloatArray? = null, color: String? = null,
+             compact: Boolean = false) =
+        node("stat", "label" to label, "value" to value, "delta" to delta, "good" to good, "trend" to trend, "color" to color,
+            "compact" to compact)
     // ---- images & containers
     /**
      * An OpenGL texture (same context as Minecraft, e.g. `(texture as GlTexture).glId()`). 0 shows [placeholder].
      * Size: [width] + [height], or one of them with [aspect] (w / h), or neither = full width at [aspect].
      * [flip] for bottom-up textures (framebuffer colour attachments); [opaque] ignores alpha (Minecraft's
-     * main target leaves it at 0 where the world is drawn).
+     * main target leaves it at 0 where the world is drawn). [fit]: "fill" (default, stretch to the box) or "cover"
+     * (keep the texture's aspect ratio and crop what overflows, centred).
      */
     fun image(tex: Int, width: Float? = null, height: Float? = null, aspect: Float? = null, flip: Boolean = false,
-              radius: Float = 4f, placeholder: String? = null, opaque: Boolean = false) =
+              radius: Float = 4f, placeholder: String? = null, opaque: Boolean = false, fit: String? = null) =
         node("image", "tex" to tex, "w" to width, "h" to height, "aspect" to aspect, "flip" to flip, "radius" to radius,
-            "placeholder" to placeholder, "opaque" to opaque)
+            "placeholder" to placeholder, "opaque" to opaque, "fit" to fit)
     /** An image that reports pointer drags ([onDrag] dx, dy in px, button 0 = left / 1 = right) and wheel steps. */
     fun interactiveImage(id: String, tex: Int, width: Float? = null, height: Float? = null, aspect: Float? = null, flip: Boolean = false,
-                         radius: Float = 4f, placeholder: String? = null, opaque: Boolean = false, onWheel: (Float) -> Unit = {},
-                         onDrag: (Float, Float, Int) -> Unit) {
+                         radius: Float = 4f, placeholder: String? = null, opaque: Boolean = false, fit: String? = null,
+                         onWheel: (Float) -> Unit = {}, onDrag: (Float, Float, Int) -> Unit) {
         node("image", "id" to id, "tex" to tex, "w" to width, "h" to height, "aspect" to aspect, "flip" to flip, "radius" to radius,
-            "placeholder" to placeholder, "interactive" to true, "opaque" to opaque)
+            "placeholder" to placeholder, "interactive" to true, "opaque" to opaque, "fit" to fit)
         handlers[full(id)] = { e ->
             when (e.kind) {
                 "drag" -> (e.value as? String)?.split(',')?.let { p ->
@@ -246,7 +272,15 @@ class Ui internal constructor(
     fun card(title: String? = null, content: Ui.() -> Unit) = node("card", "title" to title, "children" to sub(content))
     fun collapsible(id: String, title: String, open: Boolean = true, content: Ui.() -> Unit) =
         node("collapsible", "id" to id, "title" to title, "open" to open, "children" to sub(content))
-    fun scroll(id: String, height: Float, content: Ui.() -> Unit) = node("scroll", "id" to id, "h" to height, "children" to sub(content))
+    /**
+     * A vertical scroll area. [height]: its maximum height in px; null fills the rest of the panel's height (also
+     * inside a column, a box without a height, or a tab). [onReachBottom] runs when the end comes into view: once,
+     * then again after the user scrolls away or the content's height changes (e.g. after a page loads).
+     */
+    fun scroll(id: String, height: Float? = null, onReachBottom: (() -> Unit)? = null, content: Ui.() -> Unit) {
+        node("scroll", "id" to id, "h" to height, "bottom" to (onReachBottom != null), "children" to sub(content))
+        if (onReachBottom != null) handlers[full(id)] = { if (it.kind == "bottom") onReachBottom() }
+    }
 
     class Tabs internal constructor(private val ui: Ui) {
         internal val tabs = ArrayList<Map<String, Any?>>()
@@ -275,12 +309,12 @@ class Ui internal constructor(
         node("switch", "id" to id, "label" to label, "on" to on, "disabled" to disabled)
         handlers[full(id)] = { if (it.kind == "toggle") onChange(it.value as? Boolean ?: !on) }
     }
-    /** Text input. [multiline] / [rows] / [masked] are read when the field is first shown. */
+    /** Text input. [multiline] / [rows] / [masked] are read when the field is first shown. [grow] takes the rest of a row. */
     fun textField(id: String, value: String, placeholder: String = "", onSubmit: ((String) -> Unit)? = null,
                   multiline: Boolean = false, rows: Int = 4, masked: Boolean = false, disabled: Boolean = false, width: Float? = null,
-                  onChange: (String) -> Unit) {
+                  grow: Boolean = false, onChange: (String) -> Unit) {
         node("input", "id" to id, "value" to value, "placeholder" to placeholder, "multiline" to multiline, "rows" to rows,
-            "masked" to masked, "disabled" to disabled, "w" to width)
+            "masked" to masked, "disabled" to disabled, "w" to width, "grow" to grow)
         handlers[full(id)] = {
             val v = it.value as? String ?: ""
             when (it.kind) {

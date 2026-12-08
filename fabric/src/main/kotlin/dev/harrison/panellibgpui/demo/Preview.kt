@@ -23,6 +23,12 @@ object Preview {
     private var format: Int? = 0
     private var selected: Int? = 1
     private var tab = 0
+    // "browse": the additions requested for the connector redesign (fill scroll with paging, cover images, quiet
+    // selection, compact stats, a growing search field, overlay keys and focusInput).
+    private var search = ""
+    private var pages = 1
+    private var picked = 0
+    private var lastKey = "none"
 
     fun init(api: PanelLibGpuiApi) {
         val mod = api.registerMod("openschematic", "OpenSchematic", Icons.GEM)
@@ -30,6 +36,20 @@ object Preview {
         mod.panel("library", "Schematics", 380f, 600f) { library(mod) }
         mod.panel("activity", "Activity", 320f, 560f, dock = Dock.RIGHT) { activity() }
         mod.panel("settings", "Settings", 320f, 560f, dock = Dock.RIGHT) { settings() }
+        val browse = mod.panel("browse", "Browse", 340f, 360f) { browse() }
+        api.setToolbarBrand("${Icons.GEM}  OpenSchematic")
+        mod.onOverlayKey { key, _ ->
+            if (!browse.isOpen) return@onOverlayKey false
+            lastKey = key.toString()
+            when (key) {
+                47 -> { browse.focusInput("search"); true }                       // '/'
+                264 -> { picked = (picked + 1).coerceAtMost(pages * 6 - 1); true } // down
+                265 -> { picked = (picked - 1).coerceAtLeast(0); true }            // up
+                257 -> { lastKey = "enter on ${picked + 1}"; true }
+                256 -> if (search.isNotEmpty()) { search = ""; api.blurInput(); true } else false   // Escape
+                else -> false
+            }
+        }
         mod.menuSeparator()
         mod.menuItem("Upload schematic…", icon = Icons.FLAG) {}
         mod.menuItem("Sync now") {}
@@ -68,6 +88,32 @@ object Preview {
                 mod.confirm("Delete Castle Keep?", "The schematic and its 3 versions are removed from your library.", "Delete", danger = true) {}
             }
         }
+    }
+
+    private fun Ui.browse() {
+        row(gap = 6f) {
+            textField("search", search, placeholder = "Search  ( / )", grow = true) { search = it }
+            button("sort", "Newest") {}
+        }
+        grid(3, gap = 6f) {
+            stat("Size", "48×26×48", compact = true)
+            stat("Blocks", "48,213", compact = true)
+            stat("Downloads", "12,480", compact = true)
+        }
+        val tex = (dev.harrison.panellibgpui.Compat.mainTarget().colorTexture as? com.mojang.blaze3d.opengl.GlTexture)?.glId() ?: 0
+        scroll("items", onReachBottom = { if (pages < 4) pages++ }) {
+            for (i in 0 until pages * 6) {
+                if (search.isNotEmpty() && !"schematic ${i + 1}".contains(search, ignoreCase = true)) continue
+                clickable("it$i", selected = i == picked, row = true, onClick = { picked = i }) {
+                    image(tex, 44f, 44f, flip = true, opaque = true, fit = "cover")
+                    column(gap = 2f) {
+                        text("Schematic ${i + 1}")
+                        text("page ${i / 6 + 1}", dim = true)
+                    }
+                }
+            }
+        }
+        text("${pages * 6} loaded · key $lastKey", dim = true, mono = true)
     }
 
     private fun Ui.activity() {

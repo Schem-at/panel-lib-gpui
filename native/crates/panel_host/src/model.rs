@@ -42,6 +42,8 @@ pub struct UiModel {
     pub open_select: Option<String>,
     pub select_closed_at: Option<Instant>,
     scrolls: HashMap<String, (ScrollHandle, usize)>,
+    /// Scrolls that report reaching the end: id -> (armed, max offset when last seen).
+    bottom: HashMap<String, (bool, f32)>,
     /// Image drag in progress: (widget key, button, last position).
     pub drag: DragState,
 }
@@ -69,6 +71,7 @@ impl UiModel {
             open_select: None,
             select_closed_at: None,
             scrolls: HashMap::new(),
+            bottom: HashMap::new(),
             drag: Rc::default(),
         }
     }
@@ -146,6 +149,35 @@ impl UiModel {
         entry.0.clone()
     }
 
+    /// Scroll handle of a scroll container. With [bottom], emits "bottom" when the end is in view (from the last
+    /// layout): once, then again after the user scrolls away or the content's height changes.
+    pub fn scroll_handle(&mut self, full: &str, bottom: bool) -> ScrollHandle {
+        let handle = self.scrolls.entry(full.to_string()).or_insert_with(|| (ScrollHandle::new(), usize::MAX)).0.clone();
+        if bottom && handle.bounds().size.height > gpui::px(0.) {
+            let max = f32::from(handle.max_offset().height);
+            let pos = -f32::from(handle.offset().y);
+            let st = self.bottom.entry(full.to_string()).or_insert((true, max));
+            if (max - st.1).abs() > 0.5 {
+                *st = (true, max);
+            }
+            let at_end = pos >= max - 32.;
+            if !at_end {
+                st.0 = true;
+            } else if st.0 {
+                st.0 = false;
+                self.events.borrow_mut().push(UiEvent::new("bottom", full.to_string()));
+            }
+        }
+        handle
+    }
+
+    /// Focus the text input [full]; false when it has not been rendered yet.
+    pub fn focus_input(&self, full: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(slot) = self.inputs.get(full) else { return false };
+        slot.state.update(cx, |s, cx| s.focus(window, cx));
+        true
+    }
+
     /// Drop widget state for panels that are no longer open.
     pub fn gc(&mut self) {
         let live: Vec<String> = self.tree.panels.iter().map(|p| format!("{}/", p.id)).collect();
@@ -153,5 +185,6 @@ impl UiModel {
         self.inputs.retain(|k, _| keep(k));
         self.sliders.retain(|k, _| keep(k));
         self.scrolls.retain(|k, _| keep(k));
+        self.bottom.retain(|k, _| keep(k));
     }
 }

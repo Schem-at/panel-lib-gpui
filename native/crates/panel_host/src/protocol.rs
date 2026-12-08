@@ -16,6 +16,8 @@ pub struct UiTree {
     pub cursor: bool,
     /// Mouse and keys go to the game (a click on the world passes through and never reaches gpui).
     pub game_focus: bool,
+    /// Label at the left of the toolbar: None = "panel-lib", "" = no label. Font Awesome glyphs render as icons.
+    pub brand: Option<String>,
 }
 
 /// A mod's look for its panels. Unset fields keep the defaults (see style::Palette::from_spec).
@@ -178,6 +180,9 @@ pub enum Node {
         trend: Vec<f32>,
         #[serde(default)]
         color: Option<String>,
+        /// Smaller value text and padding, for narrow tiles.
+        #[serde(default)]
+        compact: bool,
     },
     Separator,
     Space {
@@ -234,10 +239,15 @@ pub enum Node {
         #[serde(default)]
         active: Option<usize>,
     },
+    /// [h] = max height in px; None fills the remaining height of the panel (in a column, box or tab that fills
+    /// too). [bottom] emits "bottom" once each time the end comes into view (again after the content grows).
     Scroll {
         #[serde(default)]
         id: String,
-        h: f32,
+        #[serde(default)]
+        h: Option<f32>,
+        #[serde(default)]
+        bottom: bool,
         #[serde(default)]
         children: Vec<Node>,
     },
@@ -287,6 +297,9 @@ pub enum Node {
         disabled: bool,
         #[serde(default)]
         w: Option<f32>,
+        /// Take the remaining width of a row.
+        #[serde(default)]
+        grow: bool,
     },
     /// A GL texture from the host (same context): schematic previews, avatars, offscreen renders.
     /// Size: w+h, or w / h with [aspect] (w:h), or the full width with [aspect]. [interactive] emits
@@ -314,6 +327,9 @@ pub enum Node {
         /// Shown centred when tex is 0 (loading / missing).
         #[serde(default)]
         placeholder: Option<String>,
+        /// "fill" (default: stretch to the box) or "cover" (keep the texture's aspect, crop the overflow).
+        #[serde(default)]
+        fit: Option<String>,
     },
     /// A hoverable, clickable container (cards, list rows); emits "click".
     Clickable {
@@ -628,6 +644,10 @@ pub enum Command {
     },
     /// Returns {"placements": {...}, "positions": {...}} for restoring after a hot reload.
     Export,
+    /// Focus a text input ("panelId/widgetId"). Returns "ok" or "missing" (not rendered yet).
+    Focus { id: String },
+    /// Take keyboard focus away from any text input.
+    Blur,
     /// Profiling switches: gpu = also time a glFinish after each overlay frame.
     Profile {
         #[serde(default)]

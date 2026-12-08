@@ -91,6 +91,7 @@ object Overlay {
             Registry.runFrameHooks()
             Native.setTree(Registry.buildTree(gameFocus))
             Registry.flushCommands()
+            Registry.flushFocus()
 
             val window = mc.window
             val w = window.screenWidth.coerceAtLeast(1)

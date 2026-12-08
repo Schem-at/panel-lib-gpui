@@ -125,6 +125,18 @@ pub fn render_nodes(nodes: &[Node], ctx: &Ctx, window: &mut Window, cx: &mut App
     nodes.iter().enumerate().map(|(i, n)| render_node(n, i, ctx, window, cx)).collect()
 }
 
+/// True when [nodes] hold a scroll without a height (directly or through columns, boxes and tabs): their container
+/// then takes the remaining height instead of its content's.
+pub fn fills(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Scroll { h: None, .. } => true,
+        Node::Column { children, .. } => fills(children),
+        Node::Boxed { children, row: false, h: None, .. } => fills(children),
+        Node::Tabs { tabs, active, .. } => tabs.get(active.unwrap_or(0)).is_some_and(|t| fills(&t.children)),
+        _ => false,
+    })
+}
+
 fn stack(gap: Option<f32>) -> gpui::Div {
     div().flex().flex_col().gap(px(gap.unwrap_or(8.)))
 }
@@ -188,14 +200,20 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 )
                 .into_any_element()
         }
-        Node::Stat { label, value, delta, good, trend, color } => {
+        Node::Stat { label, value, delta, good, trend, color, compact } => {
             let col = color_or(color, accent);
-            let value_col = if color.is_none() && current().accent == accent { current().accent_text } else { col };
+            // Flat themes keep values in ink; the accent stays for explicit colours and sparklines.
+            let value_col = match color {
+                Some(_) => col,
+                None if current().flat => text(),
+                None if current().accent == accent => current().accent_text,
+                None => col,
+            };
             div()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .p(px(8.))
+                .p(px(if *compact { 6. } else { 8. }))
                 .rounded(px(6.))
                 .bg(surface2())
                 .border_1()
@@ -208,7 +226,18 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                         .flex_row()
                         .items_end()
                         .gap(px(6.))
-                        .child(div().text_size(px(19.)).font_weight(strong()).text_color(value_col).child(value.clone()))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(if *compact { 14. } else { 19. }))
+                                .font_weight(strong())
+                                .text_color(value_col)
+                                .child(value.clone()),
+                        )
                         .when_some(delta.clone(), |d, dl| {
                             let dc = match good {
                                 Some(true) => green(),
@@ -247,7 +276,10 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .children(kids)
                 .into_any_element()
         }
-        Node::Column { children, gap } => stack(*gap).children(render_nodes(children, ctx, window, cx)).into_any_element(),
+        Node::Column { children, gap } => stack(*gap)
+            .when(fills(children), |d| d.flex_1().min_h_0())
+            .children(render_nodes(children, ctx, window, cx))
+            .into_any_element(),
         Node::Columns { children, gap } => {
             let kids = render_nodes(children, ctx, window, cx);
             div()
@@ -340,13 +372,20 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                     })
                 });
             let body = tabs.get(sel).map(|t| render_nodes(&t.children, ctx, window, cx)).unwrap_or_default();
-            stack(Some(8.)).child(bar).children(body).into_any_element()
+            let fill = tabs.get(sel).is_some_and(|t| fills(&t.children));
+            stack(Some(8.)).when(fill, |d| d.flex_1().min_h_0()).child(bar).children(body).into_any_element()
         }
-        Node::Scroll { id, h, children } => {
+        Node::Scroll { id, h, bottom, children } => {
             let sid = if id.is_empty() { format!("scroll{ix}") } else { id.clone() };
+            let full = ctx.full(&sid);
+            let handle = ctx.model.update(cx, |m, _| m.scroll_handle(&full, *bottom));
             div()
-                .id(ElementId::Name(ctx.full(&sid).into()))
-                .max_h(px(*h))
+                .id(ElementId::Name(full.into()))
+                .track_scroll(&handle)
+                .map(|d| match h {
+                    Some(h) => d.max_h(px(*h)),
+                    None => d.flex_1().min_h_0(),
+                })
                 .overflow_y_scroll()
                 .child(stack(None).pr(px(6.)).children(render_nodes(children, ctx, window, cx)))
                 .into_any_element()
@@ -393,16 +432,21 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .on_click(move |v: &bool, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("toggle", full.clone()).with(*v)))
                 .into_any_element()
         }
-        Node::Input { id, value, placeholder, multiline, rows, masked, disabled, w } => {
+        Node::Input { id, value, placeholder, multiline, rows, masked, disabled, w, grow } => {
             let full = ctx.full(id);
             let opts = crate::model::InputOpts { multiline: *multiline, rows: rows.unwrap_or(4), masked: *masked };
             let state = ctx.model.update(cx, |m, cx| m.input(&full, value, placeholder, opts, window, cx));
             let i = Input::new(&state).small().disabled(*disabled);
             let i = if *multiline { i.h(px(rows.unwrap_or(4) as f32 * 18. + 12.)) } else { i };
-            match w { Some(w) => div().w(px(*w)).child(i).into_any_element(), None => i.into_any_element() }
+            match (w, grow) {
+                (Some(w), _) => div().w(px(*w)).child(i).into_any_element(),
+                (None, true) => div().flex_1().min_w_0().child(i).into_any_element(),
+                (None, false) => i.into_any_element(),
+            }
         }
-        Node::Image { id, tex, w, h, aspect, flip, radius, interactive, opaque, placeholder } => {
+        Node::Image { id, tex, w, h, aspect, flip, radius, interactive, opaque, placeholder, fit } => {
             let (tex, flip, r, opaque) = (*tex, *flip, *radius, *opaque);
+            let cover = fit.as_deref() == Some("cover");
             let aspect = aspect.unwrap_or(16. / 9.).max(0.01);
             let d = div().relative().flex_none().overflow_hidden().rounded(px(r)).bg(surface2());
             let mut d = match (*w, *h) {
@@ -416,7 +460,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             }
             let d = d
                 .child(
-                    canvas(|_, _, _| (), move |bounds, _, window, _| window.paint_gl_texture(bounds, Corners::all(px(r)), tex, flip, opaque))
+                    canvas(|_, _, _| (), move |bounds, _, window, _| window.paint_gl_texture_fit(bounds, Corners::all(px(r)), tex, flip, opaque, cover))
                         .absolute()
                         .size_full(),
                 )
@@ -468,15 +512,30 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             let full = ctx.full(id);
             let events = ctx.model.read(cx).events.clone();
             let kids = render_nodes(children, ctx, window, cx);
+            let flat = current().flat;
             div()
                 .id(ElementId::Name(full.clone().into()))
+                .relative()
                 .flex()
                 .map(|d| if *row { d.flex_row().items_center().gap(px(8.)) } else { d.flex_col().gap(px(4.)) })
                 .p(px(pad.unwrap_or(6.)))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(if *selected { accent } else { border() })
-                .bg(if *selected { accent.opacity(0.12) } else if current().flat { surface2() } else { surface2().opacity(0.6) })
+                // Flat themes mark the selection quietly: a raised surface, the strong hairline and an accent bar.
+                .border_color(match (*selected, flat) {
+                    (true, true) => border_strong(),
+                    (true, false) => accent,
+                    (false, _) => border(),
+                })
+                .bg(match (*selected, flat) {
+                    (true, true) => surface3(),
+                    (true, false) => accent.opacity(0.12),
+                    (false, true) => surface2(),
+                    (false, false) => surface2().opacity(0.6),
+                })
+                .when(*selected && flat, |d| {
+                    d.child(div().absolute().left(px(-1.)).top(px(6.)).bottom(px(6.)).w(px(2.5)).rounded_r(px(2.)).bg(accent))
+                })
                 .map(|d| if current().flat { let hc = text(); d.hover(move |s| s.border_color(hc)) } else { d.hover(move |s| s.border_color(accent).bg(surface2())) })
                 .cursor_pointer()
                 .when_some(*w, |d, w| d.w(px(w)).flex_none())
@@ -490,6 +549,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             div()
                 .flex()
                 .map(|d| if *row { d.flex_row().items_center() } else { d.flex_col() })
+                .when(!*row && h.is_none() && fills(children), |d| d.flex_1().min_h_0())
                 .gap(px(gap.unwrap_or(6.)))
                 .when_some(*pad, |d, p| d.p(px(p)))
                 .when_some(*w, |d, w| d.w(px(w)).flex_none())

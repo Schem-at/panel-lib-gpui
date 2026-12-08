@@ -1,0 +1,43 @@
+# Steps for the preview mod's Browse panel (-Dpanellib.gpui.preview=os-light): fill scroll with paging, cover images,
+# flat selection, compact stats, growing search field, overlay keys and focusInput, then the same panel docked.
+key 74
+1000
+place openschematic:browse 16 40
+open openschematic:browse
+1500
+shot {out}/{v}-browse-1.png
+key 264
+key 264
+key 47
+400
+type 60 1
+800
+shot {out}/{v}-browse-2-search.png
+key 256
+600
+shot {out}/{v}-browse-3-esc.png
+wheel 150 300 -6
+300
+wheel 150 300 -6
+300
+wheel 150 300 -6
+300
+wheel 150 300 -6
+300
+wheel 150 300 -6
+300
+wheel 150 300 -6
+300
+wheel 150 300 -6
+300
+wheel 150 300 -6
+300
+wheel 150 300 -6
+300
+wheel 150 300 -6
+800
+shot {out}/{v}-browse-4-paged.png
+dock openschematic:browse left
+1500
+shot {out}/{v}-browse-5-docked.png
+state

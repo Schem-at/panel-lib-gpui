@@ -185,6 +185,11 @@ internal object DevDriver {
                 val (x, y) = arg.trim().split(Regex("\\s+")).map { it.toDouble() }
                 move(x, y); button(0, Compat.PRESS); button(0, Compat.RELEASE)
             }
+            "wheel" -> {
+                // Through panel-lib's input routing (as the scroll mixin would), at a window position.
+                val (x, y, dy) = arg.trim().split(Regex("\\s+")).map { it.toDouble() }
+                move(x, y); InputRouter.onScroll(0.0, dy)
+            }
             "overlay" -> Overlay.toggle()
             "open" -> (PanelLibGpui.api().panel(arg.trim()) ?: error("no panel")).open()
             "shot" -> pendingShot = arg.trim()

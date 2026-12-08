@@ -14,6 +14,8 @@ import net.minecraft.client.Minecraft
 object InputRouter {
     private val capturedButtons = BooleanArray(8)
     private val capturedKeys = HashSet<Int>()
+    /** Keys whose press a mod's overlay key handler consumed: their release is swallowed too. */
+    private val hookKeys = HashSet<Int>()
     private val mc get() = Minecraft.getInstance()
 
     private fun ready() = Native.isLoaded()
@@ -56,6 +58,13 @@ object InputRouter {
     /** @param key GLFW key code; -1 for a key GLFW has no code for (left to Minecraft). */
     @JvmStatic fun onKey(key: Int, action: Int, mods: Int): Boolean {
         if (!ready() || key < 0) return false
+        if (action == Compat.RELEASE && hookKeys.remove(key)) return true
+        // Mods' overlay key handlers: keys no text input takes (and Escape, which never types).
+        if (action != Compat.RELEASE && Overlay.isFocused() && Registry.modal == null && (key == Compat.KEY_ESCAPE || !Native.wantsKeyboard()) &&
+            Registry.overlayKey(key, mods)) {
+            hookKeys += key
+            return true
+        }
         if (key == Compat.KEY_ESCAPE && action != Compat.RELEASE && Overlay.isVisible()) {
             Overlay.onEscape()
             return true
@@ -80,5 +89,6 @@ object InputRouter {
     fun releaseAll() {
         for (b in capturedButtons.indices) if (capturedButtons[b]) { capturedButtons[b] = false; if (ready()) Native.mouseButton(b, false, 0) }
         capturedKeys.clear()
+        hookKeys.clear()
     }
 }
