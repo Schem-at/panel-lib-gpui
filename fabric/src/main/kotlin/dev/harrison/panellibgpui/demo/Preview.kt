@@ -29,6 +29,7 @@ object Preview {
     private var pages = 1
     private var picked = 0
     private var lastKey = "none"
+    private var page = 0
 
     fun init(api: PanelLibGpuiApi) {
         val mod = api.registerMod("openschematic", "OpenSchematic", Icons.GEM)
@@ -37,7 +38,10 @@ object Preview {
         mod.panel("activity", "Activity", 320f, 560f, dock = Dock.RIGHT) { activity() }
         mod.panel("settings", "Settings", 320f, 560f, dock = Dock.RIGHT) { settings() }
         val browse = mod.panel("browse", "Browse", 340f, 360f) { browse() }
-        api.setToolbarBrand("${Icons.GEM}  OpenSchematic")
+        api.setToolbarBrand("")
+        for ((i, place) in listOf("Schematics", "Upload", "Account").withIndex()) {
+            mod.toolbarAction(place.lowercase(), place, active = { page == i }, tooltip = "Key ${i + 1}") { page = i }
+        }
         mod.onOverlayKey { key, _ ->
             if (!browse.isOpen) return@onOverlayKey false
             lastKey = key.toString()
@@ -46,6 +50,7 @@ object Preview {
                 264 -> { picked = (picked + 1).coerceAtMost(pages * 6 - 1); true } // down
                 265 -> { picked = (picked - 1).coerceAtLeast(0); true }            // up
                 257 -> { lastKey = "enter on ${picked + 1}"; true }
+                49, 50, 51 -> { page = key - 49; true }                           // 1..3: toolbar places
                 256 -> if (search.isNotEmpty()) { search = ""; api.blurInput(); true } else false   // Escape
                 else -> false
             }
@@ -113,7 +118,7 @@ object Preview {
                 }
             }
         }
-        text("${pages * 6} loaded · key $lastKey", dim = true, mono = true)
+        text("${pages * 6} loaded · key $lastKey · place $page", dim = true, mono = true)
     }
 
     private fun Ui.activity() {

@@ -70,6 +70,20 @@ pub struct MenuSpec {
     pub theme: Option<ThemeSpec>,
     #[serde(default)]
     pub items: Vec<MenuItemSpec>,
+    /// The mod's toolbar actions, shown right after its menu title in this order.
+    #[serde(default)]
+    pub actions: Vec<ActionSpec>,
+}
+
+/// A labelled toolbar item of one mod; a click emits ("menu", id).
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct ActionSpec {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub tooltip: Option<String>,
 }
 
 #[derive(Deserialize, Clone, PartialEq, Debug)]

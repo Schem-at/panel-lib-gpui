@@ -140,6 +140,13 @@ interface ModHandle {
               icon: String? = null, content: Ui.() -> Unit): PanelHandle
     fun menuItem(label: String, visible: () -> Boolean = { true }, enabled: () -> Boolean = { true }, icon: String? = null, action: () -> Unit)
     fun menuSeparator()
+    /**
+     * A labelled item in the shared toolbar, right after this mod's menu title (in registration order), e.g. the
+     * mod's main places. [active] is read every frame (ink with an accent underline when true); [label] may hold Font
+     * Awesome glyphs. Keyboard: bind keys to the same actions with [onOverlayKey].
+     */
+    fun toolbarAction(id: String, label: String, active: () -> Boolean = { false }, visible: () -> Boolean = { true },
+                      tooltip: String? = null, onClick: () -> Unit)
     /** A confirm dialog in this mod's theme. */
     fun confirm(title: String, message: String, confirmLabel: String = "Confirm", danger: Boolean = false, onConfirm: () -> Unit)
     fun frameHook(keepsOverlayOpen: () -> Boolean = { false }, hook: () -> Unit)

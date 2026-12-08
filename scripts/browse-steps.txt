@@ -40,4 +40,10 @@ shot {out}/{v}-browse-4-paged.png
 dock openschematic:browse left
 1500
 shot {out}/{v}-browse-5-docked.png
+key 51
+600
+shot {out}/{v}-browse-6-toolbar-key.png
+click 413 14
+600
+shot {out}/{v}-browse-7-toolbar-click.png
 state

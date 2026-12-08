@@ -57,6 +57,14 @@ internal object Registry : PanelLibGpuiApi {
         val items = ArrayList<MenuItem>()
         val hooks = ArrayList<Pair<() -> Boolean, () -> Unit>>()
         val keyHooks = ArrayList<(Int, Int) -> Boolean>()
+        class Action(val id: String, val label: String, val active: () -> Boolean, val visible: () -> Boolean, val tooltip: String?,
+                     val onClick: () -> Unit)
+        val actions = ArrayList<Action>()
+        override fun toolbarAction(id: String, label: String, active: () -> Boolean, visible: () -> Boolean, tooltip: String?,
+                                   onClick: () -> Unit) {
+            actions.removeAll { it.id == id }
+            actions += Action(id, label, active, visible, tooltip, onClick)
+        }
         override fun onOverlayKey(handler: (key: Int, mods: Int) -> Boolean) { keyHooks += handler }
 
         override fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, onConfirm: () -> Unit) =
@@ -153,7 +161,12 @@ internal object Registry : PanelLibGpuiApi {
                 items += mapOf("id" to id, "label" to it.label, "enabled" to runCatching(it.enabled).getOrDefault(true))
                 next["menu:$id"] = { _ -> it.action() }
             }
-            mapOf("id" to m.id, "title" to (if (m.icon != null) "${m.icon}  ${m.name}" else m.name), "items" to items,
+            val actions = m.actions.filter { runCatching(it.visible).getOrDefault(true) }.map { a ->
+                val id = "action:" + m.id + ":" + a.id
+                next["menu:$id"] = { _ -> a.onClick() }
+                mapOf("id" to id, "label" to a.label, "active" to runCatching(a.active).getOrDefault(false), "tooltip" to a.tooltip)
+            }
+            mapOf("id" to m.id, "title" to (if (m.icon != null) "${m.icon}  ${m.name}" else m.name), "items" to items, "actions" to actions,
                 "accent" to (m.theme.accentText ?: m.theme.accent), "theme" to m.theme.takeIf { it != Theme.DEFAULT }?.let(::themeJson))
         }
         val panelNodes = panels.values.filter { it.isOpen }.map { p ->

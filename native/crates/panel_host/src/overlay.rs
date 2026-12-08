@@ -636,7 +636,38 @@ impl Overlay {
         let menus = tree.menus.iter().map(|m| {
             let open = self.open_menu.as_deref() == Some(m.id.as_str());
             let id = m.id.clone();
+            let mod_accent = m.accent.as_deref().and_then(parse_hex).unwrap_or(accent);
+            // The mod's toolbar actions sit right after its title: dim when idle, ink with an accent underline when active.
+            let actions = m.actions.iter().map(|a| {
+                let (aid, active) = (a.id.clone(), a.active);
+                div()
+                    .id(SharedString::from(format!("action:{}", a.id)))
+                    .relative()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_color(if active { text() } else { text_dim() })
+                    .hover(|s| s.bg(surface2()).text_color(text()))
+                    .when(active, |d| {
+                        d.bg(surface2()).child(div().absolute().left(px(8.)).right(px(8.)).bottom(px(-3.)).h(px(2.)).bg(mod_accent))
+                    })
+                    .when_some(a.tooltip.clone(), |d, t| d.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(t.clone()).build(window, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_menu = None;
+                        this.emit(cx, UiEvent::new("menu", aid.clone()));
+                    }))
+                    .child(crate::widgets::rich(&a.label))
+            });
+            let actions: Vec<_> = actions.collect();
+            let has_actions = !actions.is_empty();
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .when(has_actions, |d| d.mr(px(10.)))
+                .child(div()
                 .relative()
                 .child(
                     div()
@@ -654,7 +685,8 @@ impl Overlay {
                         .when_some(m.accent.as_deref().and_then(parse_hex), |d, a| d.text_color(a))
                         .child(crate::widgets::rich(&m.title)),
                 )
-                .when(open, |d| d.child(deferred(self.render_menu(m, accent, cx)).with_priority(4)))
+                .when(open, |d| d.child(deferred(self.render_menu(m, accent, cx)).with_priority(4))))
+                .children(actions)
         });
         div()
             .id("toolbar")
