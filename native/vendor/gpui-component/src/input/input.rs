@@ -126,7 +126,8 @@ pub(crate) fn input_style(disabled: bool, cx: &App) -> (Hsla, Hsla) {
             cx.theme().muted_foreground,
         )
     } else {
-        (cx.theme().input_background(), cx.theme().foreground)
+        // panel-lib-gpui: inputs sit on the surface, as in 0.5 (0.11 tints them in dark themes).
+        (cx.theme().background, cx.theme().foreground)
     }
 }
 

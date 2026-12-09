@@ -100,10 +100,11 @@ fn apply(t: &mut Theme, p: &Palette) {
     k.button_secondary_hover = k.secondary_hover;
     k.button_secondary_active = k.secondary_active;
     k.button_secondary_foreground = k.secondary_foreground;
-    k.button_danger = k.danger.mix_oklab(clear, 0.2);
-    k.button_danger_hover = k.danger.mix_oklab(clear, 0.3);
-    k.button_danger_active = k.danger.mix_oklab(clear, 0.4);
-    k.button_danger_foreground = k.danger;
+    // Solid, as panel-lib's danger buttons were before 0.11 (0.11 tints them).
+    k.button_danger = k.danger;
+    k.button_danger_hover = k.danger_hover;
+    k.button_danger_active = k.danger_active;
+    k.button_danger_foreground = k.danger_foreground;
     k.button_success = k.success.mix_oklab(clear, 0.2);
     k.button_success_hover = k.success.mix_oklab(clear, 0.3);
     k.button_success_active = k.success.mix_oklab(clear, 0.4);

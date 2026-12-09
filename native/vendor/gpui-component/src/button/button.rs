@@ -715,9 +715,10 @@ impl RenderOnce for Button {
                     match self.size {
                         Size::Size(size) => this.px(size * 0.2),
                         Size::XSmall => this.h_5().px_1().when(self.compact, |this| this.min_w_5()),
+                        // panel-lib-gpui: px_3 as in 0.5, so labels keep their room.
                         Size::Small => this
                             .h_6()
-                            .px_2()
+                            .px_3()
                             .when(self.compact, |this| this.min_w_6().px_1p5()),
                         Size::Medium => this
                             .h_8()
@@ -999,36 +1000,32 @@ impl ButtonVariant {
             (Self::Secondary, ButtonStyleState::Active) => {
                 cx.theme().tokens.secondary_active.background.opacity(0.4)
             }
-            (Self::Danger, ButtonStyleState::Normal) => {
-                cx.theme().tokens.danger.background.opacity(0.1)
-            }
+            // panel-lib-gpui: unfilled at rest, as outline buttons were in 0.5; hover and press still tint.
+            (Self::Danger, ButtonStyleState::Normal) => cx.theme().transparent.into(),
             (Self::Danger, ButtonStyleState::Hovered) => {
                 cx.theme().tokens.danger_hover.background.opacity(0.2)
             }
             (Self::Danger, ButtonStyleState::Active) => {
                 cx.theme().tokens.danger_active.background.opacity(0.4)
             }
-            (Self::Warning, ButtonStyleState::Normal) => {
-                cx.theme().tokens.warning.background.opacity(0.1)
-            }
+            // panel-lib-gpui: unfilled at rest, as outline buttons were in 0.5; hover and press still tint.
+            (Self::Warning, ButtonStyleState::Normal) => cx.theme().transparent.into(),
             (Self::Warning, ButtonStyleState::Hovered) => {
                 cx.theme().tokens.warning_hover.background.opacity(0.2)
             }
             (Self::Warning, ButtonStyleState::Active) => {
                 cx.theme().tokens.warning_active.background.opacity(0.4)
             }
-            (Self::Success, ButtonStyleState::Normal) => {
-                cx.theme().tokens.success.background.opacity(0.1)
-            }
+            // panel-lib-gpui: unfilled at rest, as outline buttons were in 0.5; hover and press still tint.
+            (Self::Success, ButtonStyleState::Normal) => cx.theme().transparent.into(),
             (Self::Success, ButtonStyleState::Hovered) => {
                 cx.theme().tokens.success_hover.background.opacity(0.2)
             }
             (Self::Success, ButtonStyleState::Active) => {
                 cx.theme().tokens.success_active.background.opacity(0.4)
             }
-            (Self::Info, ButtonStyleState::Normal) => {
-                cx.theme().tokens.info.background.opacity(0.1)
-            }
+            // panel-lib-gpui: unfilled at rest, as outline buttons were in 0.5; hover and press still tint.
+            (Self::Info, ButtonStyleState::Normal) => cx.theme().transparent.into(),
             (Self::Info, ButtonStyleState::Hovered) => {
                 cx.theme().tokens.info_hover.background.opacity(0.2)
             }
