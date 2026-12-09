@@ -67,7 +67,7 @@ struct SliderSlot {
 }
 
 pub struct UiModel {
-    pub tree: UiTree,
+    pub tree: Rc<UiTree>,
     pub events: Events,
     inputs: HashMap<String, InputSlot>,
     sliders: HashMap<String, SliderSlot>,
@@ -110,7 +110,7 @@ pub struct InputOpts {
 impl UiModel {
     pub fn new(events: Events) -> Self {
         Self {
-            tree: UiTree::default(),
+            tree: Rc::new(UiTree::default()),
             events,
             inputs: HashMap::new(),
             sliders: HashMap::new(),

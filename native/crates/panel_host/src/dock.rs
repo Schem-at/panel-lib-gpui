@@ -2,7 +2,8 @@
 //! the transparent "game" panel that fills the dock's center so Minecraft shows through. Dropping a
 //! dragged tab on the game area floats it; a docked panel's toolbar has a float button too.
 use crate::{
-    model::UiModel,
+    model::{Events, UiModel},
+    protocol::PanelSpec,
     style::*,
     widgets::{Ctx, render_nodes},
 };
@@ -26,19 +27,74 @@ pub type PanelIds = Rc<RefCell<HashMap<PanelId, String>>>;
 pub struct DockPanel {
     pub id: String,
     model: Entity<UiModel>,
+    events: Events,
+    spec: Option<PanelSpec>,
+    accent: gpui::Hsla,
+    clean_title: SharedString,
+    cached_theme: Option<gpui_component::Theme>,
     focus: FocusHandle,
     float_req: FloatQueue,
     _obs: Subscription,
 }
 
+fn clean_panel_title(id: &str, spec: Option<&PanelSpec>) -> SharedString {
+    match spec {
+        Some(p) => p
+            .title
+            .chars()
+            .filter(|c| !('\u{e000}'..='\u{f8ff}').contains(c))
+            .collect::<String>()
+            .trim()
+            .to_string()
+            .into(),
+        None => id.to_string().into(),
+    }
+}
+
 impl DockPanel {
-    pub fn new(id: String, model: Entity<UiModel>, float_req: FloatQueue, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        id: String,
+        model: Entity<UiModel>,
+        spec: Option<PanelSpec>,
+        accent: gpui::Hsla,
+        float_req: FloatQueue,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _obs = cx.observe(&model, |_, _, cx| cx.notify());
-        Self { id, model, focus: cx.focus_handle(), float_req, _obs }
+        let events = model.read(cx).events.clone();
+        let clean_title = clean_panel_title(&id, spec.as_ref());
+        let cached_theme = spec
+            .as_ref()
+            .and_then(|s| s.theme.as_ref())
+            .map(|t| crate::theme_scope::theme_for(&crate::style::Palette::from_spec(t, accent), cx));
+        Self { id, model, events, spec, accent, clean_title, cached_theme, focus: cx.focus_handle(), float_req, _obs }
     }
 
-    fn title_text(&self, cx: &App) -> SharedString {
-        self.model.read(cx).tree.panels.iter().find(|p| p.id == self.id).map_or_else(|| self.id.clone().into(), |p| p.title.chars().filter(|c| !('\u{e000}'..='\u{f8ff}').contains(c)).collect::<String>().trim().to_string().into())
+    /// Update this panel's snapshot from the latest tree; only notifies GPUI if this panel actually changed.
+    /// Returns `(changed, chrome_changed)` where `chrome_changed` means the tab title or group theme changed.
+    pub fn sync_spec(&mut self, spec: Option<&PanelSpec>, accent: gpui::Hsla, cx: &mut Context<Self>) -> (bool, bool) {
+        if self.spec.as_ref() == spec && self.accent == accent {
+            return (false, false);
+        }
+        let title_changed = self.spec.as_ref().map(|s| s.title.as_str()) != spec.map(|s| s.title.as_str());
+        let old_theme = self.spec.as_ref().and_then(|s| s.theme.as_ref());
+        let new_theme = spec.and_then(|s| s.theme.as_ref());
+        let theme_changed = old_theme != new_theme || (new_theme.is_some() && self.accent != accent);
+        if title_changed {
+            self.clean_title = clean_panel_title(&self.id, spec);
+        }
+        if theme_changed {
+            self.cached_theme =
+                new_theme.map(|t| crate::theme_scope::theme_for(&crate::style::Palette::from_spec(t, accent), cx));
+        }
+        self.spec = spec.cloned();
+        self.accent = accent;
+        cx.notify();
+        (true, title_changed || theme_changed)
+    }
+
+    fn title_text(&self) -> SharedString {
+        self.clean_title.clone()
     }
 }
 
@@ -56,11 +112,11 @@ impl BasePanel for DockPanel {
 }
 
 impl Panel for DockPanel {
-    fn tab_name(&self, cx: &App) -> Option<SharedString> {
-        Some(self.title_text(cx))
+    fn tab_name(&self, _: &App) -> Option<SharedString> {
+        Some(self.title_text())
     }
-    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.title_text(cx)
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.title_text()
     }
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
         Some(PanelControl::Menu)
@@ -81,27 +137,24 @@ impl Panel for DockPanel {
         ])
     }
     /// The owning mod's theme also styles the tab group while this panel is the active tab.
-    fn theme(&self, cx: &App) -> Option<gpui_component::Theme> {
-        let tree = &self.model.read(cx).tree;
-        let spec = tree.panels.iter().find(|p| p.id == self.id)?.theme.as_ref()?;
-        let accent = tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
-        Some(crate::theme_scope::theme_for(&crate::style::Palette::from_spec(spec, accent), cx))
+    fn theme(&self, _: &App) -> Option<gpui_component::Theme> {
+        self.cached_theme.clone()
     }
 }
 
 impl Render for DockPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let spec = self.model.read(cx).tree.panels.iter().find(|p| p.id == self.id).cloned();
-        let accent = self.model.read(cx).tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
-        let pal = spec.as_ref().and_then(|p| p.theme.as_ref()).map(|t| crate::style::Palette::from_spec(t, accent));
+        let accent = self.accent;
+        let pal = self.spec.as_ref().and_then(|p| p.theme.as_ref()).map(|t| crate::style::Palette::from_spec(t, accent));
         // A scroll without a height (widgets::fills) needs a definite body height to take the rest of the dock.
-        let fill = spec.as_ref().is_some_and(|p| crate::widgets::fills(&p.body));
+        let fill = self.spec.as_ref().is_some_and(|p| crate::widgets::fills(&p.body));
         let build = |window: &mut Window, cx: &mut Context<Self>| {
             let accent = pal.map_or(accent, |p| p.accent);
-            let body = spec
+            let body = self
+                .spec
                 .as_ref()
                 .map(|p| {
-                    let ctx = Ctx { model: self.model.clone(), panel: p.id.clone(), accent };
+                    let ctx = Ctx { model: self.model.clone(), events: self.events.clone(), panel: p.id.clone(), accent };
                     render_nodes(&p.body, &ctx, window, cx)
                 })
                 .unwrap_or_default();
@@ -124,11 +177,10 @@ impl Render for DockPanel {
                 )
                 .into_any_element()
         };
+        // TabGroupSkin::render_active_panel already wraps DockPanel in ScopedTheme using Panel::theme(),
+        // so only our thread-local palette scope is needed here.
         match pal {
-            Some(p) => {
-                let el = crate::style::scoped(p, || build(window, cx));
-                crate::theme_scope::ThemeScope::new(el, &p, cx).into_any_element()
-            }
+            Some(p) => crate::style::scoped(p, || build(window, cx)),
             None => build(window, cx),
         }
     }

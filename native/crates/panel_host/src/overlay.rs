@@ -271,38 +271,69 @@ impl Overlay {
     }
 
     pub fn set_tree(&mut self, tree: UiTree, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.model.read(cx).tree != tree;
-        if changed {
-            let was_modal = self.model.read(cx).tree.modal.is_some();
-            let has_modal = tree.modal.is_some();
-            let game_focus = tree.game_focus;
-            if !was_modal && has_modal {
-                self.modal_saved_focus = window
-                    .focused(cx)
-                    .filter(|fh| fh != &self.modal_focus)
-                    .map(|fh| fh.downgrade());
-            }
-            self.model.update(cx, |m, cx| {
-                m.tree = tree;
-                m.gc();
-                cx.notify();
-            });
+        let old_tree = self.model.read(cx).tree.clone();
+        if *old_tree == tree {
+            return;
+        }
+        let was_modal = old_tree.modal.is_some();
+        let has_modal = tree.modal.is_some();
+        let game_focus = tree.game_focus;
+        if !was_modal && has_modal {
+            self.modal_saved_focus = window
+                .focused(cx)
+                .filter(|fh| fh != &self.modal_focus)
+                .map(|fh| fh.downgrade());
+        }
+        let membership_changed = old_tree.panels.len() != tree.panels.len()
+            || old_tree.panels.iter().zip(&tree.panels).any(|(a, b)| a.id != b.id);
+        let chrome_or_global_changed = membership_changed
+            || old_tree.accent != tree.accent
+            || old_tree.brand != tree.brand
+            || old_tree.status != tree.status
+            || old_tree.menus != tree.menus
+            || old_tree.modal != tree.modal
+            || old_tree.cursor != tree.cursor
+            || old_tree.game_focus != tree.game_focus;
+        let new_tree = Rc::new(tree);
+        self.model.update(cx, |m, _| {
+            m.tree = new_tree.clone();
+            m.gc();
+        });
+        if membership_changed {
             self.sync(window, cx);
-            if has_modal {
-                if !was_modal || !self.modal_focus.is_focused(window) {
-                    window.focus(&self.modal_focus, cx);
-                }
-            } else if was_modal {
-                let prev = self.modal_saved_focus.take();
-                if !game_focus {
-                    if let Some(fh) = prev.and_then(|w| w.upgrade()) {
-                        window.focus(&fh, cx);
-                    } else if self.modal_focus.is_focused(window) {
-                        window.blur(cx);
-                    }
+        }
+        let accent = new_tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
+        let mut any_dock_chrome_changed = false;
+        let panel_entries: Vec<(String, Entity<DockPanel>)> =
+            self.panels.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (id, entity) in panel_entries {
+            let spec = new_tree.panels.iter().find(|p| p.id == id);
+            let (_, chrome_changed) = entity.update(cx, |p, cx| p.sync_spec(spec, accent, cx));
+            any_dock_chrome_changed |= chrome_changed;
+        }
+        let floating_changed = self.order.iter().any(|id| {
+            old_tree.panels.iter().find(|p| &p.id == id) != new_tree.panels.iter().find(|p| &p.id == id)
+        });
+        if any_dock_chrome_changed {
+            self.dock_area.update(cx, |_, cx| cx.notify());
+        }
+        if chrome_or_global_changed || any_dock_chrome_changed || floating_changed {
+            cx.notify();
+        }
+        if has_modal {
+            if !was_modal || !self.modal_focus.is_focused(window) {
+                window.focus(&self.modal_focus, cx);
+            }
+        } else if was_modal {
+            let prev = self.modal_saved_focus.take();
+            if !game_focus {
+                if let Some(fh) = prev.and_then(|w| w.upgrade()) {
+                    window.focus(&fh, cx);
                 } else if self.modal_focus.is_focused(window) {
                     window.blur(cx);
                 }
+            } else if self.modal_focus.is_focused(window) {
+                window.blur(cx);
             }
         }
     }
@@ -321,11 +352,21 @@ impl Overlay {
             return p.clone();
         }
         let (model, q) = (self.model.clone(), self.float_req.clone());
+        let (spec, accent) = {
+            let tree = &self.model.read(cx).tree;
+            let accent = tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
+            (tree.panels.iter().find(|p| p.id == id).cloned(), accent)
+        };
         let id_s = id.to_string();
-        let e = cx.new(|cx| DockPanel::new(id_s, model, q, cx));
+        let e = cx.new(|cx| DockPanel::new(id_s, model, spec, accent, q, cx));
         self.panel_ids.borrow_mut().insert(PanelId::from(e.entity_id()), id.to_string());
         self.panels.insert(id.to_string(), e.clone());
         e
+    }
+
+    fn dock_contains(&self, panel_id: PanelId, cx: &App) -> bool {
+        let d = self.dock_area.read(cx);
+        SIDES.iter().any(|side| d.layout(*side).is_some_and(|t| t.panels().any(|p| p == panel_id)))
     }
 
     /// Bring placements in line with the set of open panels from Kotlin.
@@ -645,7 +686,8 @@ impl Overlay {
         let pal = crate::style::current();
         let pos = self.positions.get(&p.id).copied().unwrap_or(point(px(64.), px(64.)));
         let id = p.id.clone();
-        let ctx = Ctx { model: self.model.clone(), panel: id.clone(), accent };
+        let events = self.model.read(cx).events.clone();
+        let ctx = Ctx { model: self.model.clone(), events, panel: id.clone(), accent };
         let body = render_nodes(&p.body, &ctx, window, cx);
         let dragging = self.drag.as_ref().is_some_and(|(d, _)| d == &id);
         let dock_to = p.dock.as_deref().and_then(Place::parse).filter(|p| *p != Place::Float).unwrap_or(Place::Right);
@@ -1010,32 +1052,45 @@ impl Render for Overlay {
         let t_render0 = Instant::now();
         let viewport = window.viewport_size();
         // Floats requested from dock toolbars or by dropping a tab on the game area.
-        let reqs: Vec<_> = self.float_req.borrow_mut().drain(..).collect();
-        for (id, at) in reqs {
-            if self.placement.contains_key(&id) {
-                self.place(&id, Place::Float, at, window, cx);
+        if !self.float_req.borrow().is_empty() {
+            let reqs: Vec<_> = self.float_req.borrow_mut().drain(..).collect();
+            for (id, at) in reqs {
+                if self.placement.contains_key(&id) {
+                    self.place(&id, Place::Float, at, window, cx);
+                }
             }
         }
         // Docked panels the user closed from their tab (no longer in any dock).
-        let sides = self.actual_sides(cx);
-        let closed: Vec<String> = self
-            .placement
-            .iter()
-            .filter(|(id, p)| **p != Place::Float && !sides.contains_key(*id))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in closed {
-            self.placement.remove(&id);
-            self.emit(cx, UiEvent::new("close", id));
+        if self.any_docked() {
+            let mut closed = Vec::new();
+            for (id, p) in &self.placement {
+                if *p != Place::Float
+                    && self.panels.get(id).is_none_or(|e| !self.dock_contains(PanelId::from(e.entity_id()), cx))
+                {
+                    closed.push(id.clone());
+                }
+            }
+            for id in closed {
+                self.placement.remove(&id);
+                self.emit(cx, UiEvent::new("close", id));
+            }
         }
-        self.sync(window, cx);
+        let panels_in_sync = {
+            let panels = &self.model.read(cx).tree.panels;
+            self.placement.len() == panels.len() && panels.iter().all(|p| self.placement.contains_key(&p.id))
+        };
+        if !panels_in_sync {
+            self.sync(window, cx);
+        }
 
         let tree = self.model.read(cx).tree.clone();
         let accent = tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
         self.accent_cell.set(accent);
-        for p in &tree.panels {
-            if let Some(pos) = self.positions.get_mut(&p.id) {
-                *pos = clamp_pos(*pos, p.w, viewport);
+        if !self.positions.is_empty() {
+            for p in &tree.panels {
+                if let Some(pos) = self.positions.get_mut(&p.id) {
+                    *pos = clamp_pos(*pos, p.w, viewport);
+                }
             }
         }
         if let Some(m) = &self.open_menu {
@@ -1044,11 +1099,14 @@ impl Render for Overlay {
                 self.open_menu = None;
             }
         }
-        let order = self.order.clone();
-        let mut floating = Vec::with_capacity(order.len());
-        for id in &order {
-            if let Some(p) = tree.panels.iter().find(|p| &p.id == id) {
-                floating.push(self.render_panel(p, accent, window, cx));
+        let mut floating = Vec::new();
+        if !self.order.is_empty() {
+            let order = self.order.clone();
+            floating.reserve(order.len());
+            for id in &order {
+                if let Some(p) = tree.panels.iter().find(|p| &p.id == id) {
+                    floating.push(self.render_panel(p, accent, window, cx));
+                }
             }
         }
         let toolbar = self.render_toolbar(&tree, accent, cx);

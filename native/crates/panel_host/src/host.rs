@@ -353,10 +353,12 @@ impl Host {
         let atlas = self.app.atlas_stats();
         let text_diag = self.app.text_diagnostics();
         let (cal_ms, cal_mcycles) = cpu_calibration();
+        let mcal_small = mem_small_alloc_calibration();
         let mcal_a1 = mem_alloc_calibration(0x33);
         let mcal_a2 = mem_alloc_calibration(0x55);
         let mcal_touch = mem_touch_calibration(&mut self.cal_buf);
         let mem = process_mem_info();
+        let (heap_compat, heap_count) = process_heap_info();
         let (cpu, prio, pclass) = thread_sched_info();
         log::info!(
             target: "panel_host",
@@ -382,12 +384,17 @@ impl Host {
         );
         log::info!(
             target: "panel_host",
-            "diag[{tag}:mem] alloc={} frames={} cpu={} cal={:.2}ms/{:.2}Mc mcal_a1={:.2}ms/{:.2}Mc/pf={} mcal_a2={:.2}ms/{:.2}Mc/pf={} mcal_touch={:.2}ms/{:.2}Mc/pf={} pf_total={} ws={:.0}MB commit={:.0}MB",
+            "diag[{tag}:mem] alloc={} frames={} cpu={} heap_compat={} heaps={} cal={:.2}ms/{:.2}Mc mcal_small={:.2}ms/{:.2}Mc/pf={} mcal_a1={:.2}ms/{:.2}Mc/pf={} mcal_a2={:.2}ms/{:.2}Mc/pf={} mcal_touch={:.2}ms/{:.2}Mc/pf={} pf_total={} ws={:.0}MB commit={:.0}MB",
             crate::alloc_stats::allocator_name(),
             self.frames,
             cpu,
+            heap_compat,
+            heap_count,
             cal_ms,
             cal_mcycles,
+            mcal_small.ms,
+            mcal_small.mcycles,
+            mcal_small.pf,
             mcal_a1.ms,
             mcal_a1.mcycles,
             mcal_a1.pf,
@@ -812,10 +819,79 @@ fn process_mem_info() -> ProcessMemInfo {
     ProcessMemInfo::default()
 }
 
+/// Windows process heap compatibility mode (0 = standard, 1 = LAL, 2 = LFH, -1 = error/non-Windows) and heap count.
+#[cfg(target_os = "windows")]
+fn process_heap_info() -> (i32, u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcessHeap() -> *mut c_void;
+        fn GetProcessHeaps(number_of_heaps: u32, process_heaps: *mut *mut c_void) -> u32;
+        fn HeapQueryInformation(
+            heap_handle: *mut c_void,
+            heap_information_class: i32,
+            heap_information: *mut c_void,
+            heap_information_length: usize,
+            return_length: *mut usize,
+        ) -> i32;
+    }
+    const HEAP_COMPATIBILITY_INFORMATION: i32 = 0;
+    unsafe {
+        let heap = GetProcessHeap();
+        let heaps = GetProcessHeaps(0, std::ptr::null_mut());
+        if heap.is_null() {
+            return (-1, heaps);
+        }
+        let mut compat = 0u32;
+        let mut ret_len = 0usize;
+        let ok = HeapQueryInformation(
+            heap,
+            HEAP_COMPATIBILITY_INFORMATION,
+            (&mut compat as *mut u32).cast::<c_void>(),
+            std::mem::size_of::<u32>(),
+            &mut ret_len,
+        );
+        (if ok != 0 { compat as i32 } else { -1 }, heaps)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn process_heap_info() -> (i32, u32) {
+    (-1, 0)
+}
+
 struct MemCal {
     ms: f32,
     mcycles: f32,
     pf: u32,
+}
+
+/// Allocate, touch, and free 4,000 small blocks of mixed sizes (16..=512 B) to measure small-block allocator /
+/// Windows LFH behavior on the same scale as a docked frame (~3,800 allocs).
+fn mem_small_alloc_calibration() -> MemCal {
+    const SIZES: [usize; 12] = [16, 24, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512];
+    const COUNT: usize = 4000;
+    let t0 = Instant::now();
+    let c0 = thread_cycles();
+    let pf0 = process_mem_info().page_faults;
+    let mut live: Vec<Vec<u8>> = Vec::with_capacity(COUNT);
+    let mut acc = 0u64;
+    for i in 0..COUNT {
+        let sz = SIZES[i % SIZES.len()];
+        let mut b = Vec::with_capacity(sz);
+        b.resize(sz, (i & 0xff) as u8);
+        acc = acc.wrapping_add(b[0] as u64).wrapping_add(b[sz - 1] as u64);
+        live.push(std::hint::black_box(b));
+    }
+    std::hint::black_box(&live);
+    drop(live);
+    std::hint::black_box(acc);
+    let pf1 = process_mem_info().page_faults;
+    let c1 = thread_cycles();
+    MemCal {
+        ms: t0.elapsed().as_secs_f32() * 1000.,
+        mcycles: c1.saturating_sub(c0) as f32 / 1_000_000.,
+        pf: pf1.wrapping_sub(pf0),
+    }
 }
 
 /// Allocate, fill, and free 1 MiB in 16 x 64 KiB blocks to measure allocator + commit/page-fault cost.
@@ -874,5 +950,71 @@ impl Host {
         if let Some(f) = self.gl_finish {
             unsafe { f() }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// Unchanged docked panels must hit gpui's cached view path instead of rebuilding when another panel updates.
+    #[test]
+    fn unchanged_docked_panels_reuse_cached_render() {
+        let gl = crate::headless::Headless::new(1280, 720).unwrap();
+        let mut host = unsafe { Host::new(&mut |s| gl.loader.load(s), size(px(1280.), px(720.)), 1.).unwrap() };
+        let vals: Vec<f32> = (0..40).map(|i| (i as f32 * 0.25).sin() * 50. + 50.).collect();
+        let make = |chart_tick: usize, console_msg: &str| {
+            let mut rows = Vec::new();
+            for i in 0..16 {
+                rows.push(serde_json::json!({"t": "key_value", "k": format!("Param {i}"), "v": format!("v{i}")}));
+            }
+            serde_json::json!({
+                "accent": "#5b8def",
+                "status": "ready",
+                "menus": [],
+                "panels": [
+                    {
+                        "id": "p:charts",
+                        "title": "Charts",
+                        "w": 320.0,
+                        "h": 420.0,
+                        "body": [
+                            {"t": "line_chart", "h": 110.0, "legend": true, "series": [{"name": "S", "values": vals, "fill": true}]},
+                            {"t": "gauge", "value": (chart_tick % 100) as f32, "min": 0.0, "max": 100.0, "size": 90.0},
+                            {"t": "key_value", "k": "Tick", "v": format!("{chart_tick}")}
+                        ]
+                    },
+                    {"id": "p:static", "title": "Static", "w": 300.0, "h": 420.0, "body": rows},
+                    {"id": "p:console", "title": "Console", "w": 600.0, "h": 180.0, "body": [{"t": "text", "s": console_msg}]}
+                ]
+            })
+            .to_string()
+        };
+        host.set_tree_json(&make(1, "a")).unwrap();
+        host.frame(1280., 720., 1.);
+        host.command_json(r#"{"op":"layout","left":[["p:static"]],"right":[["p:charts"]],"bottom":[["p:console"]]}"#).unwrap();
+        host.frame(1280., 720., 1.);
+        host.set_tree_json(&make(2, "a")).unwrap();
+        host.frame(1280., 720., 1.);
+
+        // Updating only p:console must keep p:charts and p:static cached (far fewer bytes than rebuilding charts).
+        host.set_tree_json(&make(2, "b")).unwrap();
+        let a0 = crate::alloc_stats::snapshot();
+        host.app.frame(host.window, false);
+        let a1 = crate::alloc_stats::snapshot();
+        let console_only_kb = (a1.bytes - a0.bytes) as f64 / 1024.0;
+
+        // Updating p:charts rebuilds p:charts (including its paths) while p:static and p:console stay cached.
+        host.set_tree_json(&make(3, "b")).unwrap();
+        let b0 = crate::alloc_stats::snapshot();
+        host.app.frame(host.window, false);
+        let b1 = crate::alloc_stats::snapshot();
+        let chart_dirty_kb = (b1.bytes - b0.bytes) as f64 / 1024.0;
+
+        assert!(
+            console_only_kb < chart_dirty_kb * 0.75,
+            "expected cached charts to save significant allocs (console_only={console_only_kb:.1}KB vs chart_dirty={chart_dirty_kb:.1}KB)"
+        );
+        host.shutdown();
     }
 }

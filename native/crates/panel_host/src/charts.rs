@@ -9,7 +9,11 @@ use gpui::{
     AnyElement, Bounds, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point, Styled, Window,
     canvas, div, fill, point, prelude::FluentBuilder as _, px, relative, size,
 };
-use std::f32::consts::PI;
+use std::{cell::RefCell, f32::consts::PI};
+
+thread_local! {
+    static SCRATCH_PTS: RefCell<Vec<Point<Pixels>>> = const { RefCell::new(Vec::new()) };
+}
 
 fn stroke_polyline(window: &mut Window, pts: &[Point<Pixels>], width: f32, color: Hsla) {
     if pts.len() < 2 {
@@ -44,14 +48,14 @@ fn fill_polygon(window: &mut Window, pts: &[Point<Pixels>], color: Hsla) {
     crate::overlay::record_chart_path(t0.elapsed());
 }
 
-fn arc_points(center: Point<Pixels>, r: f32, from: f32, to: f32) -> Vec<Point<Pixels>> {
-    let steps = (((to - from).abs() / (2. * PI)) * 96.).ceil().max(2.) as usize;
-    (0..=steps)
-        .map(|i| {
-            let a = from + (to - from) * i as f32 / steps as f32;
-            point(center.x + px(r * a.cos()), center.y + px(r * a.sin()))
-        })
-        .collect()
+fn fill_arc_points(out: &mut Vec<Point<Pixels>>, center: Point<Pixels>, r: f32, from: f32, to: f32) {
+    out.clear();
+    let steps = (((to - from).abs() / (2. * PI)) * 64.).ceil().max(2.) as usize;
+    out.reserve(steps + 1);
+    for i in 0..=steps {
+        let a = from + (to - from) * i as f32 / steps as f32;
+        out.push(point(center.x + px(r * a.cos()), center.y + px(r * a.sin())));
+    }
 }
 
 fn hline(window: &mut Window, b: Bounds<Pixels>, y: Pixels, color: Hsla, dotted: bool) {
@@ -166,16 +170,15 @@ fn auto_range(values: impl Iterator<Item = f32>, min: Option<f32>, max: Option<f
 }
 
 /// Map values onto a bounds; x spreads evenly over the width.
-fn project(vals: &[f32], b: Bounds<Pixels>, lo: f32, hi: f32) -> Vec<Point<Pixels>> {
+fn project_into(out: &mut Vec<Point<Pixels>>, vals: &[f32], b: Bounds<Pixels>, lo: f32, hi: f32) {
+    out.clear();
+    out.reserve(vals.len());
     let n = vals.len().max(2) - 1;
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-    vals.iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let t = ((v - lo) / (hi - lo)).clamp(0., 1.);
-            point(b.origin.x + px(w * i as f32 / n as f32), b.origin.y + px(h * (1. - t)))
-        })
-        .collect()
+    for (i, v) in vals.iter().enumerate() {
+        let t = ((v - lo) / (hi - lo)).clamp(0., 1.);
+        out.push(point(b.origin.x + px(w * i as f32 / n as f32), b.origin.y + px(h * (1. - t))));
+    }
 }
 
 /// How a series is drawn: solid (default), or with a dot-matrix area and optionally a dotted line (dot themes).
@@ -189,27 +192,37 @@ fn paint_series(window: &mut Window, b: Bounds<Pixels>, vals: &[f32], lo: f32, h
     if vals.len() < 2 {
         return;
     }
-    let pts = project(vals, b, lo, hi);
-    if look.dots {
+    SCRATCH_PTS.with(|cell| {
+        let mut pts = cell.borrow_mut();
+        project_into(&mut pts, vals, b, lo, hi);
+        if look.dots {
+            if area {
+                dot_area(window, b, &pts, color.opacity(0.5));
+            }
+            if look.dotted_line {
+                dotted_polyline(window, &pts, width + 0.4, 3., color);
+            } else {
+                stroke_polyline(window, &pts, width, color);
+            }
+            return;
+        }
         if area {
-            dot_area(window, b, &pts, color.opacity(0.5));
+            let t0 = std::time::Instant::now();
+            let bottom = b.origin.y + b.size.height;
+            let mut pb = PathBuilder::fill();
+            pb.move_to(point(pts[0].x, bottom));
+            for p in pts.iter() {
+                pb.line_to(*p);
+            }
+            pb.line_to(point(pts[pts.len() - 1].x, bottom));
+            pb.close();
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color.opacity(0.16));
+            }
+            crate::overlay::record_chart_path(t0.elapsed());
         }
-        if look.dotted_line {
-            dotted_polyline(window, &pts, width + 0.4, 3., color);
-        } else {
-            stroke_polyline(window, &pts, width, color);
-        }
-        return;
-    }
-    if area {
-        let bottom = b.origin.y + b.size.height;
-        let mut poly = Vec::with_capacity(pts.len() + 2);
-        poly.push(point(pts[0].x, bottom));
-        poly.extend(pts.iter().copied());
-        poly.push(point(pts[pts.len() - 1].x, bottom));
-        fill_polygon(window, &poly, color.opacity(0.16));
-    }
-    stroke_polyline(window, &pts, width, color);
+        stroke_polyline(window, &pts, width, color);
+    });
 }
 
 fn label(s: String) -> gpui::Div {
@@ -229,25 +242,7 @@ pub fn line_chart(series: &[Series], h: f32, min: Option<f32>, max: Option<f32>,
         .map(|(i, s)| (s.values.clone(), color_or(&s.color, palette(i, accent)), s.fill))
         .collect();
     let (lo, hi) = auto_range(data.iter().flat_map(|d| d.0.iter().copied()), min, max);
-    let u = unit.clone().unwrap_or_default();
-    let painted = data.clone();
-    // Colours are read now: paint runs outside the panel's palette scope.
-    let dots = current().dots;
-    let grid = if dots { border_strong() } else { border().opacity(0.7) };
-    let look = Look { dots, dotted_line: false };
-    let chart = canvas(
-        |_, _, _| {},
-        move |b, _, window, _| {
-            for k in 0..=4 {
-                hline(window, b, b.origin.y + b.size.height * (k as f32 / 4.), grid, dots);
-            }
-            for (vals, color, area) in &painted {
-                paint_series(window, b, vals, lo, hi, *color, *area, 1.6, look);
-            }
-        },
-    )
-    .absolute()
-    .size_full();
+    let u = unit.as_deref().unwrap_or("");
     let legend_row = legend.then(|| {
         div().flex().flex_row().flex_wrap().gap(px(10.)).children(series.iter().zip(&data).map(|(s, (vals, col, _))| {
             div()
@@ -261,6 +256,25 @@ pub fn line_chart(series: &[Series], h: f32, min: Option<f32>, max: Option<f32>,
                 .child(div().font_weight(FontWeight::MEDIUM).child(vals.last().map_or("-".into(), |v| format!("{}{}", fmt_num(*v), u))))
         }))
     });
+    // Colours are read now: paint runs outside the panel's palette scope.
+    let dots = current().dots;
+    let grid = if dots { border_strong() } else { border().opacity(0.7) };
+    let look = Look { dots, dotted_line: false };
+    let hi_label = format!("{}{u}", fmt_num(hi));
+    let lo_label = format!("{}{u}", fmt_num(lo));
+    let chart = canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            for k in 0..=4 {
+                hline(window, b, b.origin.y + b.size.height * (k as f32 / 4.), grid, dots);
+            }
+            for (vals, color, area) in &data {
+                paint_series(window, b, vals, lo, hi, *color, *area, 1.6, look);
+            }
+        },
+    )
+    .absolute()
+    .size_full();
     div()
         .flex()
         .flex_col()
@@ -272,8 +286,8 @@ pub fn line_chart(series: &[Series], h: f32, min: Option<f32>, max: Option<f32>,
                 .w_full()
                 .h(px(h))
                 .child(chart)
-                .child(label(format!("{}{u}", fmt_num(hi))).absolute().top(px(1.)).left(px(2.)))
-                .child(label(format!("{}{u}", fmt_num(lo))).absolute().bottom(px(2.)).left(px(2.))),
+                .child(label(hi_label).absolute().top(px(1.)).left(px(2.)))
+                .child(label(lo_label).absolute().bottom(px(2.)).left(px(2.))),
         )
         .children(legend_row)
         .into_any_element()
@@ -372,10 +386,15 @@ pub fn gauge(value: f32, min: f32, max: f32, label_text: &Option<String>, text: 
                 move |b, _, window, _| {
                     let c = b.center();
                     let r = f32::from(b.size.width.min(b.size.height)) / 2. - thickness;
-                    stroke_polyline(window, &arc_points(c, r, start, start + sweep), thickness, track);
-                    if t > 0.001 {
-                        stroke_polyline(window, &arc_points(c, r, start, start + sweep * t), thickness, color);
-                    }
+                    SCRATCH_PTS.with(|cell| {
+                        let mut pts = cell.borrow_mut();
+                        fill_arc_points(&mut pts, c, r, start, start + sweep);
+                        stroke_polyline(window, &pts, thickness, track);
+                        if t > 0.001 {
+                            fill_arc_points(&mut pts, c, r, start, start + sweep * t);
+                            stroke_polyline(window, &pts, thickness, color);
+                        }
+                    });
                 },
             )
             .absolute()
@@ -399,39 +418,7 @@ pub fn donut(slices: &[Bar], sz: f32, center: &Option<String>, legend: bool, acc
     let total: f32 = slices.iter().map(|s| s.value.max(0.)).sum();
     let segs: Vec<(f32, Hsla)> = slices.iter().enumerate().map(|(i, s)| (s.value.max(0.), color_or(&s.color, palette(i, accent)))).collect();
     let thickness = (sz * 0.14).max(6.);
-    let painted = segs.clone();
     let track = surface3();
-    let ring = div()
-        .relative()
-        .size(px(sz))
-        .flex_none()
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |b, _, window, _| {
-                    let c = b.center();
-                    let r = f32::from(b.size.width.min(b.size.height)) / 2. - thickness / 2. - 1.;
-                    if total <= 0. {
-                        stroke_polyline(window, &arc_points(c, r, 0., 2. * PI), thickness, track);
-                        return;
-                    }
-                    let gap = if painted.iter().filter(|s| s.0 > 0.).count() > 1 { 0.025 } else { 0. };
-                    let mut a = -PI / 2.;
-                    for (v, col) in &painted {
-                        let sweep = 2. * PI * v / total;
-                        if sweep > gap * 2. {
-                            stroke_polyline(window, &arc_points(c, r, a + gap, a + sweep - gap), thickness, *col);
-                        }
-                        a += sweep;
-                    }
-                },
-            )
-            .absolute()
-            .size_full(),
-        )
-        .when_some(center.clone(), |d, s| {
-            d.child(div().absolute().size_full().flex().items_center().justify_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(s))
-        });
     let legend_col = legend.then(|| {
         div().flex().flex_col().gap(px(3.)).flex_1().min_w_0().children(slices.iter().zip(&segs).map(|(s, (v, col))| {
             let pct = if total > 0. { v / total * 100. } else { 0. };
@@ -447,6 +434,42 @@ pub fn donut(slices: &[Bar], sz: f32, center: &Option<String>, legend: bool, acc
                 .child(div().w(px(34.)).flex().justify_end().text_color(text_dim()).child(format!("{pct:.0}%")))
         }))
     });
+    let ring = div()
+        .relative()
+        .size(px(sz))
+        .flex_none()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    let c = b.center();
+                    let r = f32::from(b.size.width.min(b.size.height)) / 2. - thickness / 2. - 1.;
+                    SCRATCH_PTS.with(|cell| {
+                        let mut pts = cell.borrow_mut();
+                        if total <= 0. {
+                            fill_arc_points(&mut pts, c, r, 0., 2. * PI);
+                            stroke_polyline(window, &pts, thickness, track);
+                            return;
+                        }
+                        let gap = if segs.iter().filter(|s| s.0 > 0.).count() > 1 { 0.025 } else { 0. };
+                        let mut a = -PI / 2.;
+                        for (v, col) in &segs {
+                            let sweep = 2. * PI * v / total;
+                            if sweep > gap * 2. {
+                                fill_arc_points(&mut pts, c, r, a + gap, a + sweep - gap);
+                                stroke_polyline(window, &pts, thickness, *col);
+                            }
+                            a += sweep;
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .when_some(center.clone(), |d, s| {
+            d.child(div().absolute().size_full().flex().items_center().justify_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(s))
+        });
     div().flex().flex_row().items_center().gap(px(12.)).w_full().child(ring).children(legend_col).into_any_element()
 }
 
@@ -492,7 +515,11 @@ pub fn heatmap(cols: usize, rows: usize, cells: &[u32], cell: f32, markers: &[Ma
                                     }
                                     None => {
                                         let r = (cell * 0.9).max(2.5);
-                                        fill_polygon(window, &arc_points(p, r, 0., 2. * PI), *col);
+                                        SCRATCH_PTS.with(|cell| {
+                                            let mut pts = cell.borrow_mut();
+                                            fill_arc_points(&mut pts, p, r, 0., 2. * PI);
+                                            fill_polygon(window, &pts, *col);
+                                        });
                                     }
                                 }
                             }

@@ -2,7 +2,7 @@
 //! state lives in [UiModel], events go to its queue as "panelId/widgetId".
 use crate::{
     charts,
-    model::UiModel,
+    model::{Events, UiModel},
     protocol::{ColumnSpec, Node, TreeNode},
     style::*,
 };
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 pub struct Ctx {
     pub model: Entity<UiModel>,
+    pub events: Events,
     pub panel: String,
     pub accent: Hsla,
 }
@@ -53,7 +54,18 @@ pub fn section_label(s: &str, accent: Hsla) -> AnyElement {
 
 /// Text with extra letter spacing (gpui has none): one box per character, [t] px apart.
 pub fn tracked(s: &str, t: f32) -> gpui::Div {
-    div().flex().flex_row().children(s.chars().map(|c| div().mr(px(t)).child(if c == ' ' { "\u{a0}".to_string() } else { c.to_string() })))
+    const ASCII: &str = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    div().flex().flex_row().children(s.chars().map(|c| {
+        let ch: SharedString = if c == ' ' {
+            SharedString::new_static("\u{a0}")
+        } else if (0x21..=0x7e).contains(&(c as u32)) {
+            let i = (c as usize) - 0x21;
+            SharedString::new_static(&ASCII[i..i + 1])
+        } else {
+            SharedString::from(c.to_string())
+        };
+        div().mr(px(t)).child(ch)
+    }))
 }
 
 /// Small capitals for column headers and stat labels (tracked in caps-label themes).
@@ -84,7 +96,7 @@ pub fn has_icon(s: &str) -> bool {
 /// runs so the icons use the icon font.
 pub fn rich(s: &str) -> AnyElement {
     if !has_icon(s) {
-        return SharedString::from(s.to_string()).into_any_element();
+        return SharedString::from(std::sync::Arc::<str>::from(s)).into_any_element();
     }
     let mut parts: Vec<(bool, String)> = Vec::new();
     for c in s.chars() {
@@ -358,7 +370,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             let local = ctx.model.read(cx).tabs.get(&key).copied();
             let sel = active.or(local).unwrap_or(0).min(tabs.len().saturating_sub(1));
             let model = ctx.model.clone();
-            let (k2, ev_id, events) = (key.clone(), key.clone(), ctx.model.read(cx).events.clone());
+            let (k2, ev_id, events) = (key.clone(), key.clone(), ctx.events.clone());
             let bar = TabBar::new(SharedString::from(format!("{key}#bar")))
                 .underline()
                 .small()
@@ -406,7 +418,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
         }
         Node::Button { id, label, variant, disabled, selected, tooltip, w } => {
             let full = ctx.full(id);
-            let events = ctx.model.read(cx).events.clone();
+            let events = ctx.events.clone();
             let b = Button::new(SharedString::from(full.clone())).small().disabled(*disabled).selected(*selected);
             let b = if has_icon(label) { b.child(rich(label)) } else { b.label(label.clone()) };
             let b = match tooltip { Some(t) => b.tooltip(t.clone()), None => b };
@@ -427,7 +439,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
         }
         Node::Checkbox { id, label, checked, disabled } => {
             let full = ctx.full(id);
-            let events = ctx.model.read(cx).events.clone();
+            let events = ctx.events.clone();
             Checkbox::new(SharedString::from(full.clone()))
                 .label(label.clone())
                 .checked(*checked)
@@ -438,7 +450,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
         }
         Node::Switch { id, label, on, disabled } => {
             let full = ctx.full(id);
-            let events = ctx.model.read(cx).events.clone();
+            let events = ctx.events.clone();
             Switch::new(SharedString::from(full.clone()))
                 .checked(*on)
                 .disabled(*disabled)
@@ -497,7 +509,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 return d.into_any_element();
             }
             let key = ctx.full(if id.is_empty() { "image" } else { id });
-            let events = ctx.model.read(cx).events.clone();
+            let events = ctx.events.clone();
             let drag = ctx.model.read(cx).drag.clone();
             let press = |button: MouseButton, key: String, drag: crate::model::DragState| {
                 move |e: &MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -536,7 +548,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
         }
         Node::Clickable { id, children, w, selected, tooltip, pad, row } => {
             let full = ctx.full(id);
-            let events = ctx.model.read(cx).events.clone();
+            let events = ctx.events.clone();
             let kids = render_nodes(children, ctx, window, cx);
             let flat = current().flat;
             div()
@@ -617,7 +629,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
         }
         Node::Radio { id, options, selected, horizontal } => {
             let full = ctx.full(id);
-            let events = ctx.model.read(cx).events.clone();
+            let events = ctx.events.clone();
             let group = if *horizontal { RadioGroup::horizontal(SharedString::from(full.clone())) } else { RadioGroup::vertical(SharedString::from(full.clone())) };
             group
                 .children(options.iter().enumerate().map(|(i, o)| Radio::new(SharedString::from(format!("{full}#{i}"))).label(o.clone()).text_size(px(13.))))
@@ -636,7 +648,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
         }
         Node::Swatches { id, colors, selected } => {
             let full = ctx.full(id);
-            let events = ctx.model.read(cx).events.clone();
+            let events = ctx.events.clone();
             div()
                 .flex()
                 .flex_row()
@@ -753,7 +765,7 @@ fn select(ctx: &Ctx, id: &str, options: &[String], selected: Option<usize>, plac
         .child(div().text_color(text_dim()).child("▾"));
     let list = open.then(|| {
         let model = ctx.model.clone();
-        let events = ctx.model.read(cx).events.clone();
+        let events = ctx.events.clone();
         let accent = ctx.accent;
         let items = options.iter().enumerate().map(|(i, o)| {
             let (model, events, f) = (model.clone(), events.clone(), full.clone());
@@ -893,7 +905,7 @@ fn table(ctx: &Ctx, id: &str, columns: &[ColumnSpec], rows: &[Vec<String>], sele
                 .child(small_caps(&format!("{}{arrow}", c.label), 10.5))
         }))
 ;
-    let events = ctx.model.read(cx).events.clone();
+    let events = ctx.events.clone();
     let accent = ctx.accent;
     let body_rows = order.iter().enumerate().map(|(n, &ri)| {
         let row = &rows[ri];
@@ -940,7 +952,7 @@ fn tree_rows(ctx: &Ctx, tree_id: &str, n: &TreeNode, depth: usize, selected: Opt
     let has_kids = !n.children.is_empty();
     let open = ctx.model.read(cx).open.get(&key).copied().unwrap_or(depth == 0);
     let model = ctx.model.clone();
-    let events = ctx.model.read(cx).events.clone();
+    let events = ctx.events.clone();
     let (k2, full, node_id) = (key.clone(), ctx.full(tree_id), n.id.clone());
     let is_sel = selected == Some(n.id.as_str());
     out.push(
