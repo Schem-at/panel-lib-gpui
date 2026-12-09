@@ -161,6 +161,13 @@ internal object OffscreenOverlay {
         return true
     }
 
+    /** Captures a requested dev-driver screenshot from the main target when the native host did not load. */
+    fun capturePendingShot() {
+        val path = DevDriver.takePendingShot() ?: return
+        val tex = Compat.mainTarget().colorTexture ?: return
+        saveTexture(tex, path)
+    }
+
     /** Saves a texture as a PNG once the GPU has copied it out (rows start at the bottom). */
     private fun saveTexture(tex: GpuTexture, path: String) {
         val device = RenderSystem.getDevice()

@@ -6,6 +6,7 @@ import dev.harrison.panellibgpui.bridge.Native
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents
 import net.fabricmc.loader.api.FabricLoader
 import net.fabricmc.loader.api.ModContainer
 import org.slf4j.LoggerFactory
@@ -19,6 +20,9 @@ object PanelLibGpui : ClientModInitializer {
     private var conflictingHostNames: List<String> = emptyList()
     private var playerFailureMessage: String? = null
     private var failureNotified = false
+    private var pendingJoinNotify = false
+
+    @JvmStatic fun isFailureNotified(): Boolean = failureNotified
 
     @JvmStatic fun api(): PanelLibGpuiApi = Registry
 
@@ -36,9 +40,31 @@ object PanelLibGpui : ClientModInitializer {
         for (c in FabricLoader.getInstance().getEntrypointContainers("panellib_gpui", PanelLibGpuiEntrypoint::class.java)) {
             try { c.entrypoint.init(Registry) } catch (t: Throwable) { LOG.error("{} failed to initialise", c.provider.metadata.id, t) }
         }
-        ClientTickEvents.END_CLIENT_TICK.register { Keybinds.tick() }
+        ClientPlayConnectionEvents.JOIN.register { _, _, client ->
+            if (!Native.isLoaded() && !failureNotified && hasPanelConsumer()) {
+                pendingJoinNotify = true
+                client.execute {
+                    notifyLoadFailureOnce()
+                    if (failureNotified) pendingJoinNotify = false
+                }
+            }
+        }
+        ClientTickEvents.END_CLIENT_TICK.register {
+            if (pendingJoinNotify) {
+                notifyLoadFailureOnce()
+                if (failureNotified) pendingJoinNotify = false
+            }
+            Keybinds.tick()
+        }
         ClientLifecycleEvents.CLIENT_STOPPING.register { if (Native.isLoaded()) runCatching { Native.shutdown() } }
     }
+
+    /** True if any mod registered panels or supplies a panellib_gpui entrypoint (so we don't nag when unused). */
+    private fun hasPanelConsumer(): Boolean =
+        Registry.panels.isNotEmpty() ||
+            FabricLoader.getInstance()
+                .getEntrypointContainers("panellib_gpui", PanelLibGpuiEntrypoint::class.java)
+                .any { it.provider.metadata.id != "panellib_gpui" }
 
     /** Show the plain-language native load failure to the player in-game, once per session. */
     @JvmStatic fun notifyLoadFailureOnce() {
@@ -191,6 +217,7 @@ object PanelLibGpui : ClientModInitializer {
         val ev = events.joinToString(",") { Json.write(it) }
         return "{\"open\":" + Overlay.isOpen() + ",\"visible\":" + Overlay.isVisible() + ",\"focused\":" + Overlay.isFocused() +
             ",\"gameFocus\":" + Overlay.gameFocus + ",\"modal\":" + (Registry.modal != null) + ",\"cursorKind\":" + Overlay.cursorKind() +
+            ",\"nativeLoaded\":" + Native.isLoaded() + ",\"failureNotified\":" + failureNotified +
             ",\"reloads\":" + DevReload.reloads + ",\"viewport\":" + Viewport.debug() + ",\"panels\":{" + panels + "},\"events\":[" + ev + "],\"native\":" + native + "}"
     }
 }

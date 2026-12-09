@@ -83,7 +83,13 @@ object Overlay {
     @JvmStatic fun render() {
         try {
             if (!Native.isLoaded()) {
+                DevDriver.poll()
                 if (Registry.keepsOpen()) PanelLibGpui.notifyLoadFailureOnce()
+                Compat.framebufferSize().let { (fw, fh) -> if (Compat.isOpenGl()) DevDriver.afterFrame(fw, fh) }
+                //? if >=26.3 {
+                /*if (!Compat.isOpenGl()) OffscreenOverlay.capturePendingShot()
+                *///?}
+                DevDriver.recordFrame()
                 return
             }
             reconcileCursor()
