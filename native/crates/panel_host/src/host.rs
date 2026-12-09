@@ -65,10 +65,7 @@ pub struct Host {
     last_sample: FrameSample,
     gl_finish: Option<unsafe extern "C" fn()>,
     logged_dock_diag: bool,
-    docked_since: Option<Instant>,
-    logged_dock_3s_diag: bool,
-    /// Per-frame durations (ms) collected during the first 3 s of docking for the median verdict at `dock_3s`.
-    dock_frame_samples: Vec<f32>,
+    dock_watch: DockPerfWatch,
     /// Pre-allocated 4 MiB scratch buffer touched sequentially by `mcal_touch` (no malloc).
     cal_buf: Vec<u8>,
     /// Pre-allocated 16 MiB random single-cycle buffer (262,144 cache lines / 4,096 pages) for `mcal_chase`.
@@ -207,9 +204,7 @@ impl Host {
             last_sample: FrameSample::default(),
             gl_finish,
             logged_dock_diag: false,
-            docked_since: None,
-            logged_dock_3s_diag: false,
-            dock_frame_samples: Vec::new(),
+            dock_watch: DockPerfWatch::default(),
             cal_buf: vec![0xA5u8; 4 * 1024 * 1024],
             chase_buf: make_chase_buf(),
             chase_cursor: 0,
@@ -363,23 +358,27 @@ impl Host {
             self.prof.add(4, t2.elapsed());
         }
         self.frames += 1;
-        if self.any_docked() {
-            let since = *self.docked_since.get_or_insert_with(Instant::now);
-            // Record only actual gpui redraws (independent of Command::Profile / prof.gpu): unchanged frames just
-            // re-present the cached GL scene in ~0.02 ms and would dilute the median to 0.0 ms at high FPS.
-            if !self.logged_dock_3s_diag && redrawn {
-                self.dock_frame_samples.push(frame_dur.as_secs_f32() * 1000.);
+        let docked = self.any_docked();
+        if docked && !self.logged_dock_diag {
+            self.logged_dock_diag = true;
+            self.log_diagnostics("on_dock");
+        }
+        // Record only actual gpui redraws (independent of Command::Profile / prof.gpu): unchanged frames just
+        // re-present the cached GL scene in ~0.02 ms and would dilute the median to 0.0 ms at high FPS.
+        match self.dock_watch.on_frame(Instant::now(), docked, redrawn, frame_dur.as_secs_f32() * 1000.) {
+            Some(WatchAction::Initial3s(median_ms)) => {
+                self.log_diagnostics_with_verdict("dock_3s", Some((median_ms, "over 3 s")));
             }
-            if !self.logged_dock_diag {
-                self.logged_dock_diag = true;
-                self.log_diagnostics("on_dock");
-            } else if !self.logged_dock_3s_diag && since.elapsed() >= Duration::from_secs(3) {
-                self.logged_dock_3s_diag = true;
-                self.log_diagnostics("dock_3s");
+            Some(WatchAction::LaterSlow30s(median_ms)) => {
+                let (mem_line, chase) = self.run_mem_diag("dock_slow");
+                log::info!(target: "panel_host", "{mem_line}");
+                log::info!(
+                    target: "panel_host",
+                    "{}",
+                    format_dock_perf_verdict(Some(median_ms), "over 30 s", chase)
+                );
             }
-        } else if !self.logged_dock_3s_diag && self.docked_since.is_some() {
-            self.docked_since = None;
-            self.dock_frame_samples.clear();
+            None => {}
         }
     }
 
@@ -444,6 +443,10 @@ impl Host {
     /// Log per-launch font resolution, DirectWrite fallback/cache state, glyph atlas counts, and CPU/memory
     /// calibrations at startup, on first dock, and once 3 s into steady-state docking.
     fn log_diagnostics(&mut self, tag: &str) {
+        self.log_diagnostics_with_verdict(tag, None);
+    }
+
+    fn log_diagnostics_with_verdict(&mut self, tag: &str, verdict_window: Option<(Option<f32>, &str)>) {
         let probes: [(&str, gpui::FontWeight); 9] = [
             ("Inter", gpui::FontWeight::NORMAL),
             ("Inter", gpui::FontWeight::MEDIUM),
@@ -498,13 +501,11 @@ impl Host {
         );
         let (mem_line, chase) = self.run_mem_diag(tag);
         log::info!(target: "panel_host", "{mem_line}");
-        if tag == "dock_3s" {
-            let mut samples = std::mem::take(&mut self.dock_frame_samples);
-            let median_ms = median_f32(&mut samples);
+        if let Some((median_ms, window_desc)) = verdict_window {
             log::info!(
                 target: "panel_host",
                 "{}",
-                format_dock_perf_verdict(median_ms, "over 3 s", chase)
+                format_dock_perf_verdict(median_ms, window_desc, chase)
             );
         }
     }
@@ -1135,6 +1136,72 @@ fn median_f32(vals: &mut [f32]) -> Option<f32> {
     Some(if vals.len() % 2 == 1 { vals[mid] } else { (vals[mid - 1] + vals[mid]) * 0.5 })
 }
 
+const DOCK_INITIAL_WINDOW: Duration = Duration::from_secs(3);
+const DOCK_LATER_WINDOW: Duration = Duration::from_secs(30);
+const MAX_WINDOW_SAMPLES: usize = 4096;
+
+#[derive(Debug, PartialEq)]
+enum WatchAction {
+    Initial3s(Option<f32>),
+    LaterSlow30s(f32),
+}
+
+/// Tracks redrawn docked frame durations over the initial 3 s window and subsequent 30 s windows.
+/// Emits at most one initial 3 s check and at most one later SLOW alert per session (never downgrades
+/// from SLOW back to normal, and runs no extra work or chases during normal sessions).
+#[derive(Default)]
+struct DockPerfWatch {
+    window_start: Option<Instant>,
+    initial_logged: bool,
+    slow_logged: bool,
+    samples: Vec<f32>,
+}
+
+impl DockPerfWatch {
+    fn on_frame(&mut self, now: Instant, docked: bool, redrawn: bool, frame_ms: f32) -> Option<WatchAction> {
+        if self.slow_logged {
+            return None;
+        }
+        if !docked {
+            self.window_start = None;
+            self.samples.clear();
+            return None;
+        }
+        let start = *self.window_start.get_or_insert(now);
+        if redrawn && self.samples.len() < MAX_WINDOW_SAMPLES {
+            self.samples.push(frame_ms);
+        }
+        if !self.initial_logged {
+            if now.saturating_duration_since(start) >= DOCK_INITIAL_WINDOW {
+                self.initial_logged = true;
+                let median = median_f32(&mut self.samples);
+                self.samples.clear();
+                if median.is_some_and(|m| m >= SLOW_FRAME_MS_THRESHOLD) {
+                    self.slow_logged = true;
+                    self.samples.shrink_to_fit();
+                    self.window_start = None;
+                } else {
+                    self.window_start = Some(now);
+                }
+                return Some(WatchAction::Initial3s(median));
+            }
+        } else if now.saturating_duration_since(start) >= DOCK_LATER_WINDOW {
+            let median = median_f32(&mut self.samples);
+            self.samples.clear();
+            if let Some(m) = median
+                && m >= SLOW_FRAME_MS_THRESHOLD
+            {
+                self.slow_logged = true;
+                self.samples.shrink_to_fit();
+                self.window_start = None;
+                return Some(WatchAction::LaterSlow30s(m));
+            }
+            self.window_start = Some(now);
+        }
+        None
+    }
+}
+
 /// Run `mem_chase_calibration` 3 times across disjoint segments of the 16 MiB cycle (advancing `cursor`) and
 /// return `(min_run, ChaseSummary)` so transient scheduling spikes do not trigger a false SLOW MEMORY MODE alarm
 /// while avoiding L2/L3 cache warming between runs.
@@ -1330,13 +1397,13 @@ mod tests {
             }
         }
 
-        // Only the redrawn frames should be in dock_frame_samples (not all ~101 frames), with a real >0 median.
+        // Only the redrawn frames should be in dock_watch.samples (not all ~101 frames), with a real >0 median.
         assert!(
-            host.dock_frame_samples.len() >= 10 && host.dock_frame_samples.len() <= 13,
+            host.dock_watch.samples.len() >= 10 && host.dock_watch.samples.len() <= 13,
             "expected only redrawn frames to be sampled, got {}",
-            host.dock_frame_samples.len()
+            host.dock_watch.samples.len()
         );
-        let mut samples = host.dock_frame_samples.clone();
+        let mut samples = host.dock_watch.samples.clone();
         let med = median_f32(&mut samples).expect("expected median sample");
         assert!(med > 0.05, "expected non-zero redraw median, got {med:.4} ms");
 
@@ -1347,5 +1414,44 @@ mod tests {
         assert!(!line.contains("0.0 ms"), "unexpected 0.0 ms in verdict: {line}");
 
         host.shutdown();
+    }
+
+    #[test]
+    fn dock_perf_watch_later_30s_slow_and_no_downgrade() {
+        let t0 = Instant::now();
+
+        // Case 1: Normal at 3 s (4.2 ms), normal at 33 s (3.0 ms), turns slow at 63 s (16.3 ms),
+        // then stays silent forever (no second SLOW line and never downgrades to normal).
+        let mut w = DockPerfWatch::default();
+        assert_eq!(w.on_frame(t0, true, true, 4.2), None);
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(1), true, false, 0.02), None);
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(3), true, true, 4.2), Some(WatchAction::Initial3s(Some(4.2))));
+        // First 30 s window: still fast -> no action, no chase.
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(15), true, true, 3.0), None);
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(33), true, true, 3.0), None);
+        // Second 30 s window: turns slow (16.3 ms) with idle re-presents mixed in -> fires LaterSlow30s once.
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(40), true, true, 16.3), None);
+        for s in 41..62 {
+            assert_eq!(w.on_frame(t0 + Duration::from_secs(s), true, false, 0.02), None);
+        }
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(63), true, true, 16.3), Some(WatchAction::LaterSlow30s(16.3)));
+        // Further slow or fast windows never fire again.
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(95), true, true, 18.0), None);
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(130), true, true, 1.5), None);
+        assert!(w.samples.is_empty());
+
+        // Case 2: Already slow at 3 s -> never fires a later 30 s line and never downgrades to normal.
+        let mut w2 = DockPerfWatch::default();
+        assert_eq!(w2.on_frame(t0, true, true, 13.9), None);
+        assert_eq!(w2.on_frame(t0 + Duration::from_secs(3), true, true, 14.1), Some(WatchAction::Initial3s(Some(14.0))));
+        assert_eq!(w2.on_frame(t0 + Duration::from_secs(35), true, true, 15.0), None);
+        assert_eq!(w2.on_frame(t0 + Duration::from_secs(70), true, true, 1.8), None);
+
+        // Case 3: Idle at 3 s (n/a), then slow in a later 30 s window -> catches it.
+        let mut w3 = DockPerfWatch::default();
+        assert_eq!(w3.on_frame(t0, true, false, 0.02), None);
+        assert_eq!(w3.on_frame(t0 + Duration::from_secs(3), true, false, 0.02), Some(WatchAction::Initial3s(None)));
+        assert_eq!(w3.on_frame(t0 + Duration::from_secs(20), true, true, 12.0), None);
+        assert_eq!(w3.on_frame(t0 + Duration::from_secs(33), true, true, 12.0), Some(WatchAction::LaterSlow30s(12.0)));
     }
 }
