@@ -20,14 +20,14 @@ object DevReload {
     @JvmStatic var lastError: String? = null
         private set
 
-    fun enabled() = lib != null && Native.isLoaded()
+    fun enabled() = lib != null && Native.isDevNative()
 
     private fun stamp(f: File) = f.lastModified() xor (f.length() shl 20)
 
     /** Render thread, before the tree is sent. */
     fun poll() {
         val f = lib ?: return
-        if (!Native.isLoaded()) return
+        if (!Native.isDevNative()) return
         val now = System.currentTimeMillis()
         if (now - lastCheck < 400) return
         lastCheck = now

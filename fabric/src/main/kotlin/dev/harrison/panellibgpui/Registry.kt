@@ -91,7 +91,10 @@ internal object Registry : PanelLibGpuiApi {
         @Volatile override var isOpen = false
             private set
         private val closeCallbacks = ArrayList<() -> Unit>()
-        override fun open() { if (!isOpen) { isOpen = true; openOrder.remove(id); openOrder += id } }
+        override fun open() {
+            if (!Native.isLoaded()) { PanelLibGpui.notifyLoadFailureOnce(); return }
+            if (!isOpen) { isOpen = true; openOrder.remove(id); openOrder += id }
+        }
         override fun close() {
             if (!isOpen) return
             isOpen = false
@@ -126,6 +129,7 @@ internal object Registry : PanelLibGpuiApi {
     override fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, onConfirm: () -> Unit) =
         confirm(title, message, confirmLabel, danger, null, onConfirm)
     fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, theme: Theme?, onConfirm: () -> Unit) {
+        if (!Native.isLoaded()) { PanelLibGpui.notifyLoadFailureOnce(); return }
         modal = Modal("modal-" + (++modalSeq), title, message, confirmLabel, danger, onConfirm, theme)
     }
     fun openPanels(): List<String> = panels.values.filter { it.isOpen }.map { it.id }

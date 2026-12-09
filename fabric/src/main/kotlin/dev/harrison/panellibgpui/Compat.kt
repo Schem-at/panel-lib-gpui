@@ -1,6 +1,8 @@
 package dev.harrison.panellibgpui
 
+import net.minecraft.ChatFormatting
 import net.minecraft.client.Minecraft
+import net.minecraft.network.chat.Component
 //? if >=26.3 {
 /*import com.mojang.blaze3d.systems.RenderSystem
 import org.lwjgl.sdl.SDLMouse
@@ -119,6 +121,18 @@ object Compat {
         //?}
 
     @JvmStatic fun isOpenGl(): Boolean = graphicsBackend().contains("OpenGL", ignoreCase = true)
+
+    /** Show a plain-text system message to the player in chat; returns true if a player was in-world to receive it. */
+    @JvmStatic fun showPlayerMessage(message: String): Boolean {
+        val player = mc.player ?: return false
+        val text = Component.literal(message).withStyle(ChatFormatting.RED)
+        //? if >=26.1 {
+        /*player.sendSystemMessage(text)
+        *///?} else {
+        player.displayClientMessage(text, false)
+        //?}
+        return true
+    }
 
     private val cursors = HashMap<Int, Long>()
 

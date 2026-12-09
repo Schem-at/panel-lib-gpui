@@ -63,8 +63,54 @@ host*. `native/examples/extended_host` is a complete one (it registers `example.
    `windows-x86_64/NAME.dll`, `macos-aarch64/libNAME.dylib`) and names it in fabric.mod.json:
    `"custom": { "panel-lib-gpui:native-host": "NAME" }`.
 
-panel-lib loads that library in place of its own and checks `Native.HOST_ABI`. If the library is missing, fails
-to load, or was built against another panel_host, the log says so and panel-lib's own host loads instead, so the
-mod's ordinary panels still work. Only one mod per game can ship a host; with two, neither loads.
+panel-lib loads the native host in this order:
+1. `-Dpanellib.gpui.nativeHost=<library file>` (development override, through the same ABI check),
+2. a mod's extended host for this platform (`panel-lib-gpui:native-host`),
+3. the stock natives mod for this platform (`panellib_gpui_natives_<os>_<arch>`, artifact
+   `dev.harrison:panel-lib-gpui-natives-<os>-<arch>`),
+4. `-Dpanellib.gpui.devNative=<cargo output>` (panel-lib's own dev runs).
 
-For development, `-Dpanellib.gpui.nativeHost=<library file>` loads a host directly, through the same check.
+panel-lib checks `Native.HOST_ABI` on the loaded host. If an extended host is missing for the current platform, fails
+to load, or was built against another `panel_host`, the log says so and panel-lib falls back to the stock natives mod,
+so the mod's ordinary panels still work. Only one mod per game can ship an extended host; with two, neither loads.
+
+### Gradle dependencies (avoiding duplicate natives)
+
+Because `panel-lib-gpui-mc<mc>` carries no native libraries, a mod with its own extended host pays only for its host
+and includes stock natives only for the platforms it does not build itself:
+
+```kotlin
+val modImpl = if (is26x) "implementation" else "modImplementation"
+val modRun = if (is26x) "runtimeOnly" else "modRuntimeOnly"
+add(modImpl, "dev.harrison:panel-lib-gpui-mc$mcVersion:$panelLibVersion")
+include("dev.harrison:panel-lib-gpui-mc$mcVersion:$panelLibVersion")
+
+// Example: extended host covers linux-x86_64 and windows-x86_64; pull stock natives for macOS only.
+for (p in listOf("macos-aarch64", "macos-x86_64")) {
+    val dep = "dev.harrison:panel-lib-gpui-natives-$p:$panelLibVersion"
+    add(modRun, dep)
+    include(dep)
+}
+```
+
+A mod without its own host includes all four platforms (`linux-x86_64`, `macos-aarch64`, `macos-x86_64`,
+`windows-x86_64`). Each natives artifact is a tiny Minecraft-independent Fabric mod (`fabric.mod.json` + one shared
+library), so Fabric never deduplicates away another mod's natives.
+
+### Several mods, several versions
+
+When two mods in the same pack bundle different versions of `panel-lib-gpui`, Fabric keeps the highest version of the
+core mod (`panellib_gpui`) and independently keeps the highest version of each platform's natives mod
+(`panellib_gpui_natives_<platform>`). Those winning copies may come from different mods.
+
+- Every candidate native library — extended hosts, stock natives mods, and dev builds alike — goes through the same
+  `HOST_ABI` handshake (`Native.HOST_ABI` in Java must equal `native_view::HOST_ABI` in Rust). `HOST_ABI` is bumped
+  whenever JNI functions, the tree/command/event JSON protocol, or native-view semantics change incompatibly.
+- If a mod's extended host was built against another `HOST_ABI`, panel-lib refuses it, logs once which mod needs an
+  update, and falls back to the stock natives mod. Other mods' panels keep working, and the refused host's custom
+  views show the ordinary "No native view …" placeholder.
+- If a stock natives mod itself was built against another `HOST_ABI`, it is refused the same way rather than crashing
+  over a broken JNI/protocol contract.
+- If no usable native library is available at all (missing for the player's OS/architecture, or refused with no
+  fallback), the game keeps running normally and shows a single plain-language message in chat naming the platform and
+  the mod(s) that bundle panel-lib when the player first tries to open the overlay.

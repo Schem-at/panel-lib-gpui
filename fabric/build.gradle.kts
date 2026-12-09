@@ -39,37 +39,19 @@ dependencies {
     }
 }
 
-// ---- native host: the cargo build lives in the root project; each version copies its output -------------------
+// ---- native host: built once in rootProject (cargoBuild). Core jars carry no natives; stock natives ship as
+// separate per-platform Fabric mods (dev.harrison:panel-lib-gpui-natives-<platform>, built in stonecutter.gradle.kts).
 val nativeDir = rootProject.file("../native")
 val nativeProfile = (findProperty("native_profile") as String?) ?: "release"
 val os = OperatingSystem.current()
-val arch = System.getProperty("os.arch").let { if (it == "aarch64" || it == "arm64") "aarch64" else "x86_64" }
-val osTag = when { os.isMacOsX -> "macos"; os.isWindows -> "windows"; else -> "linux" }
 val libName = when { os.isMacOsX -> "libpanel_host.dylib"; os.isWindows -> "panel_host.dll"; else -> "libpanel_host.so" }
-val generatedNatives = layout.buildDirectory.dir("generated/natives")
 
-// -PextraNatives=<dir>: also bundle prebuilt libraries for other platforms, laid out as
-// <dir>/natives/<os>-<arch>/<lib> (os: macos | linux | windows, arch: aarch64 | x86_64). The building platform's
-// library always comes from this build's cargo output.
-val extraNatives = (findProperty("extraNatives") as String?)?.let { file(it) }
-val copyNatives by tasks.registering(Copy::class) {
-    dependsOn(rootProject.tasks.named("cargoBuild"))
-    from(nativeDir.resolve("target/$nativeProfile/$libName")) { into("natives/$osTag-$arch") }
-    if (extraNatives != null) {
-        from(extraNatives) { include("natives/*/*"); exclude("natives/$osTag-$arch/**") }
-    }
-    into(generatedNatives)
-}
+// Ensure dev runs and fleet prepare always have an up-to-date cargo output for -Dpanellib.gpui.devNative.
+tasks.named("classes") { dependsOn(rootProject.tasks.named("cargoBuild")) }
+tasks.matching { it.name == "runClient" }.configureEach { dependsOn(rootProject.tasks.named("cargoBuild")) }
 
-sourceSets.main { resources.srcDir(generatedNatives) }
-// The sources jar reads the same resource dirs: order it after copyNatives and leave the binary out.
-tasks.withType<Jar>().matching { it.name == "sourcesJar" }.configureEach {
-    dependsOn(copyNatives)
-    exclude("natives/**")
-}
 val mcCompat = property("mod.mc_compat") as String
 tasks.processResources {
-    dependsOn(copyNatives)
     val props = mapOf(
         "version" to project.version,
         "minecraft_compat" to mcCompat,
@@ -107,8 +89,8 @@ java {
 }
 kotlin { jvmToolchain(javaVer) }
 
-// `./gradlew publishAllToMavenLocal` -> dev.harrison:panel-lib-gpui-mc<mc>:<version> (the mod jar with the native
-// library for the building platform). Dependent mods: modImplementation (implementation on 26.x) + include.
+// `./gradlew publishAllToMavenLocal` -> dev.harrison:panel-lib-gpui-mc<mc>:<version> (natives-free core jar) plus
+// dev.harrison:panel-lib-gpui-natives-<platform>:<version> (from stonecutter.gradle.kts).
 publishing {
     publications {
         create<MavenPublication>("mod") {
@@ -117,5 +99,5 @@ publishing {
         }
     }
     // -PdistRepo=<dir>: publishAllToDist writes a Maven repository there (for hand-built multi-platform releases).
-    (findProperty("distRepo") as String?)?.let { dir -> repositories { maven { name = "dist"; url = uri(file(dir)) } } }
+    (findProperty("distRepo") as String?)?.let { dir -> repositories { maven { name = "dist"; url = uri(rootProject.file(dir)) } } }
 }

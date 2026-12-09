@@ -1,6 +1,5 @@
 package dev.harrison.panellibgpui.bridge;
 
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -11,28 +10,44 @@ import java.nio.file.StandardCopyOption;
  */
 public final class Native {
     private static volatile boolean loaded;
+    private static volatile boolean devNativeLoaded;
     private static volatile String loadError;
 
     private Native() {}
 
     private static int generation;
 
-    /** Dev builds: the cargo output this JVM loads (and hot-reloads) instead of the copy inside the jar. */
+    /** Dev builds: the cargo output this JVM loads (and hot-reloads) when no extended host or natives mod is present. */
     public static final String DEV_NATIVE = System.getProperty("panellib.gpui.devNative");
 
     /**
-     * The JNI and tree protocol version this jar speaks (native_view::HOST_ABI). An extended host reporting another
-     * is refused and panel-lib's own host loads instead.
+     * The JNI and tree protocol version this jar speaks (native_view::HOST_ABI).
+     *
+     * Contract: bump this constant (and HOST_ABI in native/crates/panel_host/src/native_view.rs)
+     * whenever JNI method signatures, the UI tree / command / event JSON protocol, or native-view
+     * semantics change incompatibly. Every candidate native library (extended hosts, stock natives
+     * mods, and dev builds) is checked against this value on load and refused if it differs.
      */
     public static final int HOST_ABI = 1;
     private static volatile String hostOwner;
     private static volatile String extendedError;
+    private static volatile int extendedAbi = -1;
+    private static volatile String stockError;
+    private static volatile int stockAbi = -1;
 
     public static boolean isLoaded() { return loaded; }
+    /** True when the library was loaded from {@link #DEV_NATIVE} (eligible for hot reload). */
+    public static boolean isDevNative() { return devNativeLoaded; }
     /** The mod whose extended host is loaded, or null for panel-lib's own. */
     public static String hostOwner() { return hostOwner; }
     /** Why a mod's extended host was refused, or null. */
     public static String extendedError() { return extendedError; }
+    /** The ABI reported by a refused extended host, or -1 if refusal was not an ABI mismatch. */
+    public static int extendedAbi() { return extendedAbi; }
+    /** Why the stock natives mod (or dev native) failed or was refused, or null. */
+    public static String stockError() { return stockError; }
+    /** The ABI reported by a refused stock natives mod (or dev native), or -1 if not an ABI mismatch. */
+    public static int stockAbi() { return stockAbi; }
 
     /** "macos-aarch64", "windows-x86_64", "linux-x86_64"...: the natives/ directory for this machine. */
     public static String platformDir() {
@@ -40,6 +55,30 @@ public final class Native {
         String arch = System.getProperty("os.arch");
         arch = (arch.equals("aarch64") || arch.equals("arm64")) ? "aarch64" : "x86_64";
         return (os.contains("mac") ? "macos" : os.contains("win") ? "windows" : "linux") + "-" + arch;
+    }
+
+    /** Player-facing platform name, e.g. "Windows x64", "macOS Apple Silicon", "Linux x64". */
+    public static String platformLabel() {
+        String p = platformDir();
+        return switch (p) {
+            case "windows-x86_64" -> "Windows x64";
+            case "windows-aarch64" -> "Windows ARM64";
+            case "linux-x86_64" -> "Linux x64";
+            case "linux-aarch64" -> "Linux ARM64";
+            case "macos-aarch64" -> "macOS Apple Silicon";
+            case "macos-x86_64" -> "macOS Intel";
+            default -> p;
+        };
+    }
+
+    /** Fabric mod id of the stock natives mod for this machine, e.g. "panellib_gpui_natives_linux_x86_64". */
+    public static String nativesModId() {
+        return "panellib_gpui_natives_" + platformDir().replace('-', '_');
+    }
+
+    /** Maven coordinates (without version) of the stock natives artifact for this machine. */
+    public static String nativesArtifact() {
+        return "dev.harrison:panel-lib-gpui-natives-" + platformDir();
     }
 
     /** The platform's file name for a native library: "panel_host" -> libpanel_host.dylib, panel_host.dll, libpanel_host.so. */
@@ -50,16 +89,19 @@ public final class Native {
 
     /**
      * Loads a mod's extended host (panel_host plus the mod's native views) in place of panel-lib's own. False when it
-     * fails or speaks another {@link #HOST_ABI}; {@link #load} then loads panel-lib's host, whose JNI_OnLoad binds the
-     * methods below again.
+     * fails or speaks another {@link #HOST_ABI}; {@link #load(Path)} then loads panel-lib's stock host, whose
+     * JNI_OnLoad binds the methods below again.
      */
     public static synchronized boolean loadExtended(Path src, String owner) {
         if (loaded) return false;
+        extendedError = null;
+        extendedAbi = -1;
         try {
             loadCopy(src);
             int abi = hostAbi();
             if (abi != HOST_ABI) {
-                extendedError = "host ABI " + abi + ", this panel-lib-gpui needs " + HOST_ABI;
+                extendedAbi = abi;
+                extendedError = "built for panel-lib ABI " + abi + ", this panel-lib is ABI " + HOST_ABI;
                 return false;
             }
             loaded = true;
@@ -73,26 +115,49 @@ public final class Native {
     public static String loadError() { return loadError; }
 
     public static synchronized void load() {
+        load(null);
+    }
+
+    /**
+     * Loads the stock panel_host library: first from {@code stockNative} (found inside the platform's natives mod),
+     * else from {@link #DEV_NATIVE} (dev builds). Every candidate passes the {@link #HOST_ABI} handshake. If none
+     * is usable, records a descriptive {@link #loadError()}.
+     */
+    public static synchronized void load(Path stockNative) {
         if (loaded || loadError != null) return;
+        stockError = null;
+        stockAbi = -1;
         try {
-            if (DEV_NATIVE != null && Files.isRegularFile(Path.of(DEV_NATIVE))) {
-                loadCopy(Path.of(DEV_NATIVE));
+            if (stockNative != null) {
+                loadCopy(stockNative);
+                int abi = hostAbi();
+                if (abi != HOST_ABI) {
+                    stockAbi = abi;
+                    stockError = "built for panel-lib ABI " + abi + ", this panel-lib is ABI " + HOST_ABI;
+                    loadError = "stock natives mod " + nativesModId() + " (" + nativesArtifact() + ") refused: " + stockError;
+                    return;
+                }
                 loaded = true;
                 return;
             }
-            String lib = libFile("panel_host");
-            String res = "/natives/" + platformDir() + "/" + lib;
-            try (InputStream in = Native.class.getResourceAsStream(res)) {
-                if (in == null) throw new IllegalStateException("native library missing from jar: " + res);
-                Path dir = Files.createTempDirectory("panellib-gpui");
-                Path file = dir.resolve(lib);
-                Files.copy(in, file, StandardCopyOption.REPLACE_EXISTING);
-                file.toFile().deleteOnExit();
-                dir.toFile().deleteOnExit();
-                System.load(file.toAbsolutePath().toString());
+            if (DEV_NATIVE != null && Files.isRegularFile(Path.of(DEV_NATIVE))) {
+                loadCopy(Path.of(DEV_NATIVE));
+                int abi = hostAbi();
+                if (abi != HOST_ABI) {
+                    stockAbi = abi;
+                    stockError = "built for panel-lib ABI " + abi + ", this panel-lib is ABI " + HOST_ABI;
+                    loadError = "dev native host " + DEV_NATIVE + " refused: " + stockError;
+                    return;
+                }
+                loaded = true;
+                devNativeLoaded = true;
+                return;
             }
-            loaded = true;
+            String platform = platformDir();
+            loadError = "no native host for " + platform + ": include " + nativesArtifact()
+                    + " (mod " + nativesModId() + ") or ship an extended host for " + platform;
         } catch (Throwable t) {
+            stockError = t.toString();
             loadError = t.toString();
         }
     }
@@ -105,8 +170,10 @@ public final class Native {
     public static synchronized void loadCopy(Path src) throws java.io.IOException {
         String name = src.getFileName().toString();
         int dot = name.lastIndexOf('.');
-        Path dir = Files.createTempDirectory("panellib-gpui-dev");
-        Path file = dir.resolve(name.substring(0, dot) + "-" + (++generation) + name.substring(dot));
+        String stem = dot >= 0 ? name.substring(0, dot) : name;
+        String ext = dot >= 0 ? name.substring(dot) : "";
+        Path dir = Files.createTempDirectory("panellib-gpui");
+        Path file = dir.resolve(stem + "-" + (++generation) + ext);
         Files.copy(src, file, StandardCopyOption.REPLACE_EXISTING);
         file.toFile().deleteOnExit();
         dir.toFile().deleteOnExit();

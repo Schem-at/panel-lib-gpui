@@ -20,8 +20,12 @@ use gpui_component::ActiveTheme as _;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
-/// Raised by the host ABI handshake (Native.java HOST_ABI) whenever the JNI surface or the tree protocol changes
-/// incompatibly; an extended host built against another panel_host is refused and the bundled host loads instead.
+/// The JNI and tree protocol version this host speaks (checked against `Native.HOST_ABI` in Java).
+///
+/// Contract: bump this constant (and `HOST_ABI` in `fabric/src/main/java/dev/harrison/panellibgpui/bridge/Native.java`)
+/// whenever JNI method signatures, the UI tree / command / event JSON protocol, or native-view semantics change
+/// incompatibly. Every candidate native library (extended hosts, stock natives mods, and dev builds) is checked
+/// against `Native.HOST_ABI` on load and refused if it differs.
 pub const HOST_ABI: i32 = 1;
 
 /// What a view kind gets when one of its nodes first appears.
@@ -188,5 +192,27 @@ impl Render for Sample {
             .rounded(t.radius)
             .child(div().child(format!("{} · {}", self.label, self.count)))
             .child(div().text_color(dim).text_xs().child(if focused { "focused: Up/Down, Enter, Escape" } else { "click to focus" }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HOST_ABI;
+    use std::path::Path;
+
+    #[test]
+    fn host_abi_matches_java() {
+        let java_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fabric/src/main/java/dev/harrison/panellibgpui/bridge/Native.java");
+        let src = std::fs::read_to_string(&java_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", java_path.display()));
+        let java_abi: i32 = src
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("public static final int HOST_ABI = ")?;
+                rest.trim_end_matches(';').trim().parse().ok()
+            })
+            .expect("Native.java must define `public static final int HOST_ABI = <N>;`");
+        assert_eq!(HOST_ABI, java_abi, "Rust native_view::HOST_ABI ({HOST_ABI}) != Java Native.HOST_ABI ({java_abi})");
     }
 }

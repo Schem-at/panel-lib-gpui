@@ -105,12 +105,31 @@ tooltips and confirm dialogs. Font Awesome icons (`Icons.*`) work inside any lab
 cd fabric && ./gradlew publishAllToMavenLocal
 ```
 
-Then depend on `dev.harrison:panel-lib-gpui-mc<minecraft version>:<version>` (`modImplementation` on 1.21.x,
-`implementation` on 26.x, plus `include`) and add a `panellib_gpui` entrypoint implementing `PanelLibGpuiEntrypoint`.
-A build bundles the native library of the machine that builds it. For a jar that runs everywhere, build
+The core mod (`dev.harrison:panel-lib-gpui-mc<minecraft version>:<version>`) carries no native libraries. Stock
+natives ship as separate, Minecraft-independent Fabric mods, one per platform:
+`dev.harrison:panel-lib-gpui-natives-<platform>:<version>` (`linux-x86_64`, `macos-aarch64`, `macos-x86_64`,
+`windows-x86_64`). A normal mod depends on the core and includes all four natives mods (adding a `panellib_gpui`
+entrypoint implementing `PanelLibGpuiEntrypoint`):
+
+```kotlin
+val modImpl = if (is26x) "implementation" else "modImplementation"
+val modRun = if (is26x) "runtimeOnly" else "modRuntimeOnly"
+add(modImpl, "dev.harrison:panel-lib-gpui-mc$mcVersion:$panelLibVersion")
+include("dev.harrison:panel-lib-gpui-mc$mcVersion:$panelLibVersion")
+for (p in listOf("linux-x86_64", "macos-aarch64", "macos-x86_64", "windows-x86_64")) {
+    val dep = "dev.harrison:panel-lib-gpui-natives-$p:$panelLibVersion"
+    add(modRun, dep)
+    include(dep)
+}
+```
+
+A mod that ships its own extended host includes only the platforms it does not build itself; see
+[docs/native-views.md](docs/native-views.md).
+
+A local build produces the core jars and the natives mod for the building machine. For a multi-platform release, build
 `panel_host` on each platform, lay the libraries out as `<dir>/natives/<os>-<arch>/<lib>` (`macos-aarch64`,
 `macos-x86_64`, `linux-x86_64`, `windows-x86_64`) and pass `-PextraNatives=<dir>`;
-`./gradlew publishAllToDist -PdistRepo=<dir>` writes a Maven repository instead of Maven local.
+`./gradlew publishAllToDist -PdistRepo=<dir>` writes the core jars and all four natives mods to a Maven repository.
 
 ## Building and running
 

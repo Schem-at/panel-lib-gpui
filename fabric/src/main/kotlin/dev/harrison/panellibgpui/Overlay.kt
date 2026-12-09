@@ -21,11 +21,18 @@ object Overlay {
     private val mc get() = Minecraft.getInstance()
 
     @JvmStatic fun isOpen() = open
-    @JvmStatic fun toggle() { open = !open; if (!open) gameFocus = false }
-    @JvmStatic fun openOverlay() { open = true }
+    @JvmStatic fun toggle() {
+        if (!Native.isLoaded()) { PanelLibGpui.notifyLoadFailureOnce(); return }
+        open = !open
+        if (!open) gameFocus = false
+    }
+    @JvmStatic fun openOverlay() {
+        if (!Native.isLoaded()) { PanelLibGpui.notifyLoadFailureOnce(); return }
+        open = true
+    }
     @JvmStatic fun closeOverlay() { open = false; gameFocus = false }
 
-    private fun active() = open || Registry.anyPanelOpen() || Registry.modal != null || Registry.keepsOpen()
+    private fun active() = Native.isLoaded() && (open || Registry.anyPanelOpen() || Registry.modal != null || Registry.keepsOpen())
     @JvmStatic fun isVisible() = Compat.screen() == null && active()
     @JvmStatic fun isFocused() = isVisible() && !gameFocus
 
@@ -75,8 +82,11 @@ object Overlay {
     /** Called at HEAD of RenderSystem.flipFrame: FBO 0 holds the finished game frame. */
     @JvmStatic fun render() {
         try {
+            if (!Native.isLoaded()) {
+                if (Registry.keepsOpen()) PanelLibGpui.notifyLoadFailureOnce()
+                return
+            }
             reconcileCursor()
-            if (!Native.isLoaded()) return
             DevReload.poll()
             DevDriver.poll()
             Native.pollEvents()?.let(Registry::dispatch)
