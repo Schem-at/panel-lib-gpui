@@ -28,7 +28,7 @@ public final class Native {
      * semantics change incompatibly. Every candidate native library (extended hosts, stock natives
      * mods, and dev builds) is checked against this value on load and refused if it differs.
      */
-    public static final int HOST_ABI = 1;
+    public static final int HOST_ABI = 2;
     private static volatile String hostOwner;
     private static volatile String extendedError;
     private static volatile int extendedAbi = -1;
@@ -215,4 +215,12 @@ public final class Native {
     public static native String nativeViewKinds();
     /** True while keyboard focus is inside a native view. */
     public static native boolean nativeFocused();
+    /**
+     * Register or replace a binary image accessible to native views via {@code panel_host::native_view::image(key)}.
+     * {@code bgra} must be a direct {@link java.nio.ByteBuffer} holding at least {@code width * height * 4} bytes of
+     * straight (non-premultiplied) BGRA8 pixels, row-major top-down, starting at byte 0.
+     */
+    public static native boolean putNativeImage(String key, int width, int height, java.nio.ByteBuffer bgra);
+    /** Remove a native image registered under {@code key} and schedule its GPU atlas slot to be freed. */
+    public static native boolean removeNativeImage(String key);
 }

@@ -314,6 +314,8 @@ pub fn on_load(vm: JavaVM) -> jint {
         m!("hostAbi", "()I", native_host_abi),
         m!("nativeViewKinds", "()Ljava/lang/String;", native_view_kinds),
         m!("nativeFocused", "()Z", native_focused),
+        m!("putNativeImage", "(Ljava/lang/String;IILjava/nio/ByteBuffer;)Z", native_put_image),
+        m!("removeNativeImage", "(Ljava/lang/String;)Z", native_remove_image),
     ];
     match env.register_native_methods("dev/harrison/panellibgpui/bridge/Native", &methods) {
         Ok(()) => JNI_VERSION_1_8,
@@ -339,4 +341,54 @@ extern "system" fn native_view_kinds(mut env: JNIEnv, _c: JClass) -> jstring {
 
 extern "system" fn native_focused(_env: JNIEnv, _c: JClass) -> jboolean {
     jb(with_host(false, |h| h.native_focused()))
+}
+
+/// Register or replace a binary BGRA8 image for native views. Safe to call before the first frame (and from any
+/// thread: gpui atlas eviction + refresh happen on the render thread immediately if ready, else on the next frame).
+extern "system" fn native_put_image(mut env: JNIEnv, _c: JClass, key: JString, width: jint, height: jint, bgra: JByteBuffer) -> jboolean {
+    let Some(key) = jstr(&mut env, &key) else { return JNI_FALSE };
+    if width <= 0 || height <= 0 {
+        return JNI_FALSE;
+    }
+    let (Ok(ptr), Ok(cap)) = (env.get_direct_buffer_address(&bgra), env.get_direct_buffer_capacity(&bgra)) else {
+        return JNI_FALSE;
+    };
+    let Some(needed) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else {
+        return JNI_FALSE;
+    };
+    if ptr.is_null() || cap < needed {
+        return JNI_FALSE;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, needed) };
+    jb(guard(false, || {
+        match crate::native_view::put_image(key, width as u32, height as u32, bytes) {
+            Ok(_) => {
+                STATE.with(|s| {
+                    if let State::Ready(h) = &mut *s.borrow_mut() {
+                        h.sync_native_images();
+                    }
+                });
+                true
+            }
+            Err(e) => {
+                log::warn!(target: "panel_host", "putNativeImage rejected: {e}");
+                false
+            }
+        }
+    }))
+}
+
+extern "system" fn native_remove_image(mut env: JNIEnv, _c: JClass, key: JString) -> jboolean {
+    let Some(key) = jstr(&mut env, &key) else { return JNI_FALSE };
+    jb(guard(false, || {
+        let removed = crate::native_view::remove_image(&key);
+        if removed {
+            STATE.with(|s| {
+                if let State::Ready(h) = &mut *s.borrow_mut() {
+                    h.sync_native_images();
+                }
+            });
+        }
+        removed
+    }))
 }

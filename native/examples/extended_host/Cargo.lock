@@ -3743,12 +3743,14 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui_embedded",
+ "image",
  "jni",
  "libloading",
  "log",
  "png 0.17.16",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]

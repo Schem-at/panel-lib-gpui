@@ -225,6 +225,32 @@ internal object Registry : PanelLibGpuiApi {
         runCatching { JsonParser.parseString(Native.nativeViewKinds() ?: "[]").asJsonArray.map { it.asString }.toSet() }
             .getOrDefault(emptySet()).also { kinds = it }
 
+    override fun putNativeImage(key: String, width: Int, height: Int, bgra: java.nio.ByteBuffer) {
+        require(key.isNotEmpty()) { "native image key must not be empty" }
+        require(width in 1..4096 && height in 1..4096) { "native image dimensions must be in 1..4096 (got ${width}x${height})" }
+        val needed = width.toLong() * height.toLong() * 4L
+        require(bgra.remaining().toLong() >= needed) {
+            "native image buffer too short: need $needed bytes for ${width}x${height} BGRA8, got ${bgra.remaining()}"
+        }
+        if (!Native.isLoaded()) return
+        val direct = if (bgra.isDirect && bgra.position() == 0) {
+            bgra
+        } else {
+            val copy = java.nio.ByteBuffer.allocateDirect(needed.toInt())
+            val slice = bgra.duplicate()
+            slice.limit(slice.position() + needed.toInt())
+            copy.put(slice)
+            copy.flip()
+            copy
+        }
+        Native.putNativeImage(key, width, height, direct)
+    }
+
+    override fun removeNativeImage(key: String) {
+        if (key.isEmpty() || !Native.isLoaded()) return
+        Native.removeNativeImage(key)
+    }
+
     fun dispatch(json: String) {
         val arr = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return
         for (el in arr) {

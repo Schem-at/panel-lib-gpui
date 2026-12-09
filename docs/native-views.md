@@ -45,6 +45,29 @@ The view takes its size from the panel, must not open windows or replace `Root`,
 `cx.theme()`: panel-lib sets the mod's theme (OpenSchematic Dark/Light...) around the panel, so gpui-component
 widgets inside the view follow it.
 
+## Images from Minecraft
+
+Mods can upload small game-rendered pictures (e.g. 32x32 block/item icons or graph node thumbnails) into a keyed
+registry that native views paint without per-frame copies:
+
+```kotlin
+// Pixels are straight (non-premultiplied) BGRA8, row-major top-down, width * height * 4 bytes.
+val buf = ByteBuffer.allocateDirect(32 * 32 * 4)
+// ... fill buf with B, G, R, A bytes (e.g. from a Minecraft render target) ...
+buf.flip()
+api.putNativeImage("block:stone", 32, 32, buf)
+// Later, when no longer needed:
+api.removeNativeImage("block:stone")
+```
+
+- A direct `ByteBuffer` at position 0 crosses JNI with a single pixel copy into gpui's `RenderImage`; heap buffers or
+  non-zero-position slices are copied into a temporary direct buffer first. Dimensions must be in `1..4096`.
+- Safe to call during `init` (before the first frame) or during gameplay; replacing or removing a key frees its old
+  GPU sprite-atlas tile and refreshes the overlay window on Minecraft's render thread.
+- In Rust, views look up images with `panel_host::native_view::image("block:stone") -> Option<Arc<RenderImage>>` and
+  paint them directly via `gpui::img(arc)` or `window.paint_image(...)`. `native_view::image_generation(key)` (and
+  global `images_generation()`) lets views skip work when an image has not changed.
+
 ## Shipping it: an extended host
 
 Code cannot be added to a built library, so the view is linked into the same library as panel_host: an *extended

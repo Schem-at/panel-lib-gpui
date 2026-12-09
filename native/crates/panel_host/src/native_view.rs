@@ -14,11 +14,18 @@ use crate::model::Events;
 use crate::protocol::UiEvent;
 use gpui::{
     AnyView, App, AppContext as _, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::ActiveTheme as _;
 use serde_json::{Value, json};
-use std::sync::Mutex;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 
 /// The JNI and tree protocol version this host speaks (checked against `Native.HOST_ABI` in Java).
 ///
@@ -26,7 +33,7 @@ use std::sync::Mutex;
 /// whenever JNI method signatures, the UI tree / command / event JSON protocol, or native-view semantics change
 /// incompatibly. Every candidate native library (extended hosts, stock natives mods, and dev builds) is checked
 /// against `Native.HOST_ABI` on load and refused if it differs.
-pub const HOST_ABI: i32 = 1;
+pub const HOST_ABI: i32 = 2;
 
 /// What a view kind gets when one of its nodes first appears.
 pub struct ViewCtx {
@@ -111,6 +118,89 @@ pub(crate) fn new_ctx(id: &str, kind: &str, events: Events) -> ViewCtx {
     ViewCtx { id: id.to_string(), kind: kind.to_string(), events }
 }
 
+// ---- Binary image channel (Kotlin -> native views): keyed RenderImages in straight BGRA8, uploaded once on put.
+
+/// Maximum image width or height accepted by [put_image].
+pub const MAX_IMAGE_DIM: u32 = 4096;
+
+#[derive(Default)]
+struct ImageRegistry {
+    entries: HashMap<String, (Arc<RenderImage>, u64)>,
+    /// Replaced or removed images whose GPU sprite-atlas entries must be freed on the render thread.
+    dropped: Vec<Arc<RenderImage>>,
+}
+
+static IMAGES: LazyLock<Mutex<ImageRegistry>> = LazyLock::new(|| Mutex::new(ImageRegistry::default()));
+static IMAGES_GEN: AtomicU64 = AtomicU64::new(0);
+static IMAGES_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Insert or replace an image for native views under `key`.
+///
+/// `bgra` must contain at least `width * height * 4` bytes of straight (non-premultiplied) BGRA8 pixels,
+/// row-major top-down (matching what gpui's `RenderImage` and polychrome sprite shader expect).
+/// Copies the pixels once and builds a `RenderImage` immediately; any previous image under `key` is queued
+/// so the host frees its GPU sprite-atlas entry on the render thread. Returns the new per-key generation.
+pub fn put_image(key: impl Into<String>, width: u32, height: u32, bgra: &[u8]) -> Result<u64, &'static str> {
+    if width == 0 || height == 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
+        return Err("image dimensions must be in 1..=4096");
+    }
+    let needed = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)).ok_or("image size overflow")?;
+    if bgra.len() < needed {
+        return Err("buffer shorter than width * height * 4 bytes");
+    }
+    let pixels = bgra[..needed].to_vec();
+    let buf = image::RgbaImage::from_raw(width, height, pixels).ok_or("failed to build image buffer")?;
+    let render_img = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
+
+    let key = key.into();
+    let mut reg = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let next_gen = reg.entries.get(&key).map_or(1, |(_, g)| g.saturating_add(1));
+    if let Some((old, _)) = reg.entries.insert(key, (render_img, next_gen)) {
+        reg.dropped.push(old);
+    }
+    IMAGES_GEN.fetch_add(1, Ordering::Release);
+    IMAGES_DIRTY.store(true, Ordering::Release);
+    Ok(next_gen)
+}
+
+/// Remove the image registered under `key` and schedule its GPU sprite-atlas entry to be freed.
+/// Returns `true` if an image was removed.
+pub fn remove_image(key: &str) -> bool {
+    let mut reg = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((old, _)) = reg.entries.remove(key) else { return false };
+    reg.dropped.push(old);
+    IMAGES_GEN.fetch_add(1, Ordering::Release);
+    IMAGES_DIRTY.store(true, Ordering::Release);
+    true
+}
+
+/// Returns the image currently registered under `key`, if any. Cheap `Arc` clone; paint directly with
+/// `gpui::img(image)` or `window.paint_image(...)` without per-frame pixel copies.
+pub fn image(key: &str) -> Option<Arc<RenderImage>> {
+    IMAGES.lock().unwrap_or_else(|e| e.into_inner()).entries.get(key).map(|(img, _)| Arc::clone(img))
+}
+
+/// Per-key generation counter (increments on each [put_image] for `key`; `None` if absent).
+/// Views can compare this against a cached value to skip work when their images have not changed.
+pub fn image_generation(key: &str) -> Option<u64> {
+    IMAGES.lock().unwrap_or_else(|e| e.into_inner()).entries.get(key).map(|(_, g)| *g)
+}
+
+/// Global generation counter incremented on every [put_image] or [remove_image].
+pub fn images_generation() -> u64 {
+    IMAGES_GEN.load(Ordering::Acquire)
+}
+
+/// Called on the render thread by `Host`: drains any replaced/removed images to drop from the GPU atlas
+/// and reports whether any image changed since the last sync (so the host refreshes its window).
+pub(crate) fn take_image_updates() -> (bool, Vec<Arc<RenderImage>>) {
+    if !IMAGES_DIRTY.swap(false, Ordering::AcqRel) {
+        return (false, Vec::new());
+    }
+    let mut reg = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    (true, std::mem::take(&mut reg.dropped))
+}
+
 // ---- "panel-lib.sample": the slot's test view. Click focuses it; Up/Down change the count (emits "count");
 // Enter emits "submit"; Escape first clears the selection (handled here), and only then reaches panel-lib.
 
@@ -121,14 +211,16 @@ struct Sample {
     label: String,
     count: i64,
     selected: bool,
+    image_key: Option<String>,
     emitter: Emitter,
 }
 
 fn sample(ctx: &ViewCtx, props: &Value, _: &mut Window, cx: &mut App) -> NativeView {
     let label = props.get("label").and_then(Value::as_str).unwrap_or("sample").to_string();
     let count = props.get("count").and_then(Value::as_i64).unwrap_or(0);
+    let image_key = props.get("image").and_then(Value::as_str).map(str::to_string);
     let emitter = ctx.emitter();
-    let view = cx.new(|cx| Sample { focus: cx.focus_handle(), label, count, selected: false, emitter });
+    let view = cx.new(|cx| Sample { focus: cx.focus_handle(), label, count, selected: false, image_key, emitter });
     let focus = view.read(cx).focus.clone();
     let v = view.clone();
     NativeView::new(view)
@@ -138,6 +230,7 @@ fn sample(ctx: &ViewCtx, props: &Value, _: &mut Window, cx: &mut App) -> NativeV
                 if let Some(l) = props.get("label").and_then(Value::as_str) {
                     s.label = l.to_string();
                 }
+                s.image_key = props.get("image").and_then(Value::as_str).map(str::to_string);
                 cx.notify();
             })
         })
@@ -170,6 +263,7 @@ impl Render for Sample {
         let focused = self.focus.is_focused(window);
         let t = cx.theme();
         let (border, dim) = (if self.selected { t.ring } else { t.border }, t.muted_foreground);
+        let swatch = self.image_key.as_deref().and_then(image);
         div()
             .id("panel-lib-sample")
             .track_focus(&self.focus)
@@ -190,6 +284,7 @@ impl Render for Sample {
             .border_1()
             .border_color(border)
             .rounded(t.radius)
+            .when_some(swatch, |d, s| d.child(img(s).size(px(32.)).rounded(px(3.))))
             .child(div().child(format!("{} · {}", self.label, self.count)))
             .child(div().text_color(dim).text_xs().child(if focused { "focused: Up/Down, Enter, Escape" } else { "click to focus" }))
     }
@@ -197,7 +292,7 @@ impl Render for Sample {
 
 #[cfg(test)]
 mod tests {
-    use super::HOST_ABI;
+    use super::*;
     use std::path::Path;
 
     #[test]
@@ -214,5 +309,51 @@ mod tests {
             })
             .expect("Native.java must define `public static final int HOST_ABI = <N>;`");
         assert_eq!(HOST_ABI, java_abi, "Rust native_view::HOST_ABI ({HOST_ABI}) != Java Native.HOST_ABI ({java_abi})");
+    }
+
+    #[test]
+    fn image_registry_put_replace_remove_and_validate() {
+        // Validation errors.
+        assert!(put_image("bad:zero", 0, 4, &[0; 16]).is_err());
+        assert!(put_image("bad:huge", MAX_IMAGE_DIM + 1, 1, &[0; 4]).is_err());
+        assert!(put_image("bad:short", 2, 2, &[0; 15]).is_err());
+
+        let k = "unit:swatch";
+        remove_image(k);
+        let _ = take_image_updates();
+        assert!(image(k).is_none());
+        assert!(image_generation(k).is_none());
+
+        let g0 = images_generation();
+        let bgra_a = vec![0u8, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255];
+        let kg1 = put_image(k, 2, 2, &bgra_a).unwrap();
+        assert_eq!(kg1, 1);
+        assert_eq!(image_generation(k), Some(1));
+        assert!(images_generation() > g0);
+        let img1 = image(k).expect("image present after put");
+        let (dirty, dropped) = take_image_updates();
+        assert!(dirty);
+        assert!(dropped.is_empty());
+
+        // Replace queues the old RenderImage for GPU atlas eviction and increments per-key gen.
+        let bgra_b = vec![0u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
+        let kg2 = put_image(k, 2, 2, &bgra_b).unwrap();
+        assert_eq!(kg2, 2);
+        let img2 = image(k).expect("image present after replace");
+        assert_ne!(img1.id, img2.id);
+        let (dirty, dropped) = take_image_updates();
+        assert!(dirty);
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].id, img1.id);
+
+        // Remove drops the remaining image and marks dirty.
+        assert!(remove_image(k));
+        assert!(!remove_image(k));
+        assert!(image(k).is_none());
+        assert!(image_generation(k).is_none());
+        let (dirty, dropped) = take_image_updates();
+        assert!(dirty);
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].id, img2.id);
     }
 }

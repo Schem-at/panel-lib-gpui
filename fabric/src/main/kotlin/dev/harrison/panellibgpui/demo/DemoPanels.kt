@@ -58,6 +58,20 @@ class DemoPanels : PanelLibGpuiEntrypoint {
             text("Panels stack; clicking one raises it.")
             keyValue("Counter (shared)", s.counter.toString())
         }
+        // Small generated 32x32 BGRA8 swatch for demo:native's panel-lib.sample view.
+        run {
+            val w = 32; val h = 32
+            val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+            for (y in 0 until h) for (x in 0 until w) {
+                val checker = ((x / 8) + (y / 8)) and 1 == 0
+                val r = if (checker) (40 + x * 6).coerceAtMost(255) else 32
+                val g = if (checker) (140 + y * 3).coerceAtMost(255) else 200
+                val b = if (checker) 235 else (90 + x * 4).coerceAtMost(255)
+                buf.put(b.toByte()).put(g.toByte()).put(r.toByte()).put(0xff.toByte())
+            }
+            buf.flip()
+            api.putNativeImage("demo:swatch", w, h, buf)
+        }
         // The native view slot with panel-lib's built-in sample view (Up/Down/Enter/Escape once it has focus).
         mod.panel("native", "Native view", 320f, 260f) {
             text("A gpui view of the host's own, inside a panel.", dim = true)
@@ -66,7 +80,7 @@ class DemoPanels : PanelLibGpuiEntrypoint {
                 nativeView("swatches", "example.swatches", mapOf("colors" to listOf("#e84e24", "#5b8def", "#3fb950")), height = 56f) { name, data ->
                     if (name == "pick") s.nativePick = data as? String ?: ""
                 }
-            nativeView("sample", "panel-lib.sample", mapOf("label" to "counter ${s.counter}")) { name, data ->
+            nativeView("sample", "panel-lib.sample", mapOf("label" to "counter ${s.counter}", "image" to "demo:swatch")) { name, data ->
                 s.nativeEvents++
                 if (name == "count") s.nativeCount = (data as? Double)?.toInt() ?: s.nativeCount
             }

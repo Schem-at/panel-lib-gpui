@@ -208,8 +208,29 @@ impl Host {
         self.app.scenes_drawn(self.window)
     }
 
+    /// Free GPU sprite-atlas entries for any replaced/removed native images and refresh the window if images changed.
+    /// Must run on the render thread (the thread owning gpui and the GL context).
+    pub fn sync_native_images(&mut self) {
+        let (dirty, dropped) = crate::native_view::take_image_updates();
+        if !dirty && dropped.is_empty() {
+            return;
+        }
+        let w = self.window;
+        self.app.update(|cx| {
+            let _ = w.update(cx, |_, window, _| {
+                for old in dropped {
+                    let _ = window.drop_image(old);
+                }
+                if dirty {
+                    window.refresh();
+                }
+            });
+        });
+    }
+
     /// Pump gpui's main-thread queue and draw (or re-present) the overlay into the bound framebuffer.
     pub fn frame(&mut self, w: f32, h: f32, scale: f32) {
+        self.sync_native_images();
         let logical = size(px(w), px(h));
         if (logical, scale) != self.viewport {
             self.viewport = (logical, scale);

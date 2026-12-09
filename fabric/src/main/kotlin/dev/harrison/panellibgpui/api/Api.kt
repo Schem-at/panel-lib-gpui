@@ -42,6 +42,18 @@ interface PanelLibGpuiApi {
      * any an extended host registers. Empty when the native library did not load.
      */
     fun nativeViewKinds(): Set<String>
+    /**
+     * Register or replace a binary image accessible to native gpui views via `panel_host::native_view::image(key)`.
+     * [bgra] must hold at least `width * height * 4` remaining bytes of straight (non-premultiplied) BGRA8 pixels,
+     * row-major top-down (matching gpui's `RenderImage`). A direct buffer at position 0 is read zero-copy across JNI;
+     * heap buffers or non-zero-position slices are copied into a temporary direct buffer without mutating [bgra]'s
+     * position. Safe to call before the first frame (e.g. in `init`) or during gameplay; GPU atlas eviction and
+     * window refresh run on Minecraft's render thread. Throws [IllegalArgumentException] on invalid key, dimensions
+     * outside 1..4096, or a short buffer.
+     */
+    fun putNativeImage(key: String, width: Int, height: Int, bgra: java.nio.ByteBuffer)
+    /** Remove a native image previously registered under [key] and free its GPU atlas slot. No-op if absent. */
+    fun removeNativeImage(key: String)
 }
 
 /** A dock layout preset. Each inner list is one tab group of full panel ids ("modId:panelId"). */

@@ -203,6 +203,30 @@ fn main() -> anyhow::Result<()> {
     host.set_tree_json(&nv("relabelled", false))?;
     frame(&mut host);
     check("props update keeps focus in the same view", host.native_focused());
+
+    // Binary image channel: put green swatch -> read pixel -> replace with red -> read pixel -> remove.
+    let solid = |b: u8, g: u8, r: u8| -> Vec<u8> { [b, g, r, 255].repeat(16 * 16) };
+    let nv_img = r##"{"accent":"#5b8def","menus":[],"panels":[{"id":"demo:nv","title":"Native","w":320,"h":300,"body":[
+       {"t":"native","id":"s","kind":"panel-lib.sample","h":120,"props":{"label":"img","image":"test"}}]}]}"##;
+    panel_host::native_view::put_image("test", 16, 16, &solid(0, 230, 0)).unwrap();
+    host.set_tree_json(nv_img)?;
+    frame(&mut host);
+    let sx = ((nx + 160.) * scale) as i32;
+    let swatch_y = ((ny + 45.) as i32..(ny + 135.) as i32)
+        .map(|y| (y * scale as i32, gl.pixel(sx, y * scale as i32)))
+        .find(|(_, px)| px[1] > 180 && px[0] < 60 && px[2] < 60);
+    check(&format!("native image('test') paints green pixels ({swatch_y:?})"), swatch_y.is_some());
+    if let Some((sy, _)) = swatch_y {
+        panel_host::native_view::put_image("test", 16, 16, &solid(0, 0, 230)).unwrap();
+        frame(&mut host);
+        let red = gl.pixel(sx, sy);
+        check(&format!("replacing image('test') updates pixels to red {red:?}"), red[0] > 180 && red[1] < 60 && red[2] < 60);
+        panel_host::native_view::remove_image("test");
+        frame(&mut host);
+        let after = gl.pixel(sx, sy);
+        check(&format!("removing image('test') clears the swatch {after:?}"), after[0] < 100);
+    }
+
     gl.write_png(&format!("{out}/overlay_5_native.png"))?;
     host.blur();
     frame(&mut host);
