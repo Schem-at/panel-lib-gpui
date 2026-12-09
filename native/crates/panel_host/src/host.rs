@@ -28,6 +28,8 @@ pub struct Host {
     viewport: (Size<Pixels>, f32),
     mouse: Point<Pixels>,
     pressed: Option<MouseButton>,
+    /// Bitmask of currently held mouse buttons (bit `1 << b` for GLFW button `b` in 0..=2) whose press started on UI.
+    pressed_buttons: u8,
     modifiers: Modifiers,
     last_click: Option<(Instant, Point<Pixels>, MouseButton, usize)>,
     last_tree_json: String,
@@ -158,6 +160,7 @@ impl Host {
             viewport: (logical, scale),
             mouse: point(px(-1.), px(-1.)),
             pressed: None,
+            pressed_buttons: 0,
             modifiers: Modifiers::default(),
             last_click: None,
             last_tree_json: String::new(),
@@ -280,6 +283,7 @@ impl Host {
                 _ => 1,
             };
             self.last_click = Some((now, self.mouse, button, count));
+            self.pressed_buttons |= 1 << (b as u8);
             self.pressed = Some(button);
             self.dispatch(PlatformInput::MouseDown(MouseDownEvent {
                 button,
@@ -290,7 +294,16 @@ impl Host {
             }))
         } else {
             let count = self.last_click.map_or(1, |c| c.3);
-            self.pressed = None;
+            self.pressed_buttons &= !(1 << (b as u8));
+            self.pressed = if self.pressed_buttons & 1 != 0 {
+                Some(MouseButton::Left)
+            } else if self.pressed_buttons & 2 != 0 {
+                Some(MouseButton::Right)
+            } else if self.pressed_buttons & 4 != 0 {
+                Some(MouseButton::Middle)
+            } else {
+                None
+            };
             self.dispatch(PlatformInput::MouseUp(MouseUpEvent { button, position: self.mouse, modifiers: self.modifiers, click_count: count }))
         }
     }
@@ -347,8 +360,11 @@ impl Host {
         })
     }
 
-    /// UI surfaces (occluding hitboxes), drags in progress, and the dock area outside the game panel.
+    /// UI surfaces (occluding hitboxes), active drags / held UI buttons, and the dock area outside the game panel.
     pub fn wants_mouse(&self, x: f32, y: f32) -> bool {
+        if self.pressed_buttons != 0 {
+            return true;
+        }
         let p = point(px(x), px(y));
         if self.blocks_mouse_at(p) {
             return true;
@@ -406,6 +422,7 @@ impl Host {
             let _ = w.update(cx, |_, window, cx| window.blur(cx));
         });
         self.pressed = None;
+        self.pressed_buttons = 0;
     }
 
     /// Whether a UI surface covers (x, y): the probe hitbox's answer, for debugging the pass-through.

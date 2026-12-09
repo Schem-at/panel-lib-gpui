@@ -19,6 +19,7 @@ object InputRouter {
     private val mc get() = Minecraft.getInstance()
 
     private fun ready() = Native.isLoaded()
+    private fun anyButtonCaptured(): Boolean = capturedButtons.any { it }
 
     @JvmStatic fun onMove(x: Double, y: Double) {
         if (ready() && Overlay.isVisible() && !Overlay.gameFocus) Native.mouseMove(x.toFloat(), y.toFloat())
@@ -30,6 +31,7 @@ object InputRouter {
         if (action == Compat.RELEASE) {
             if (!capturedButtons[button]) return false
             capturedButtons[button] = false
+            Native.mouseMove(mc.mouseHandler.xpos().toFloat(), mc.mouseHandler.ypos().toFloat())
             Native.mouseButton(button, false, mods)
             return true
         }
@@ -37,7 +39,7 @@ object InputRouter {
         val x = mc.mouseHandler.xpos().toFloat()
         val y = mc.mouseHandler.ypos().toFloat()
         Native.mouseMove(x, y)
-        if (!Native.wantsMouse(x, y)) {
+        if (!anyButtonCaptured() && !Native.wantsMouse(x, y)) {
             if (action == Compat.PRESS) Overlay.enterGameFocus()
             return true
         }
@@ -50,7 +52,8 @@ object InputRouter {
         if (!ready() || !Overlay.isFocused()) return false
         val x = mc.mouseHandler.xpos().toFloat()
         val y = mc.mouseHandler.ypos().toFloat()
-        if (!Native.wantsMouse(x, y)) return false
+        if (!anyButtonCaptured() && !Native.wantsMouse(x, y)) return false
+        Native.mouseMove(x, y)
         Native.scroll(dx.toFloat(), dy.toFloat())
         return true
     }

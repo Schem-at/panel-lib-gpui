@@ -14,8 +14,8 @@ use crate::model::Events;
 use crate::protocol::UiEvent;
 use gpui::{
     AnyView, App, AppContext as _, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder as _,
-    px,
+    ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Window, div,
+    img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use serde_json::{Value, json};
@@ -273,6 +273,14 @@ impl Render for Sample {
                 s.selected = true;
                 window.focus(&s.focus, cx);
                 cx.notify();
+            }))
+            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+                let dy = match e.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y),
+                };
+                s.emitter.emit("scroll", json!(dy));
+                cx.stop_propagation();
             }))
             .size_full()
             .min_h(px(60.))

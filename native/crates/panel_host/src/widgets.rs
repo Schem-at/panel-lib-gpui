@@ -393,7 +393,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
         Node::Native { id, kind, props, h } => {
             let full = ctx.full(id);
             let slot = ctx.model.update(cx, |m, cx| m.native(&full, kind, props, window, cx));
-            let base = div().flex().flex_col().min_h_0().map(|d| match h {
+            let base = div().flex().flex_col().min_h_0().occlude().map(|d| match h {
                 Some(h) => d.h(px(*h)),
                 None => d.flex_1(),
             });

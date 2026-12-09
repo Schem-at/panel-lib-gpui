@@ -109,6 +109,7 @@ impl Render for DockPanel {
             div()
                 .size_full()
                 .relative()
+                .occlude()
                 .bg(surface())
                 .text_color(text())
                 .font_family(pal.font)

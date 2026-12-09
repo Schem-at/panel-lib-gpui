@@ -204,6 +204,29 @@ fn main() -> anyhow::Result<()> {
     frame(&mut host);
     check("props update keeps focus in the same view", host.native_focused());
 
+    // Wheel & drag capture inside a native view: scroll over the view is consumed; a drag starting inside the view
+    // and leaving the panel bounds keeps wants_mouse=true until release (both left and middle button).
+    host.drain_events_json();
+    host.mouse_move(nx + 160., ny + 100.);
+    frame(&mut host);
+    check("native view wants_mouse before scroll", host.wants_mouse(nx + 160., ny + 100.));
+    let scrolled = host.scroll(0., 2.);
+    frame(&mut host);
+    let ev_scroll = host.drain_events_json().unwrap_or_default();
+    check("scroll over native view is consumed", scrolled);
+    check("native view received scroll event", ev_scroll.contains(r#""kind":"native","id":"demo:nv/s","value":{"name":"scroll","data":2.0}"#));
+    check("game area outside panel passes through at rest", !host.wants_mouse(900., 500.));
+    for (btn, name) in [(0, "left"), (2, "middle")] {
+        host.mouse_move(nx + 160., ny + 100.);
+        host.mouse_button(btn, true, 0);
+        host.mouse_move(900., 500.);
+        frame(&mut host);
+        check(&format!("{name}-drag leaving native view keeps wants_mouse outside panel"), host.wants_mouse(900., 500.));
+        host.mouse_button(btn, false, 0);
+        frame(&mut host);
+        check(&format!("{name}-drag release restores pass-through outside panel"), !host.wants_mouse(900., 500.));
+    }
+
     // Binary image channel: put green swatch -> read pixel -> replace with red -> read pixel -> remove.
     let solid = |b: u8, g: u8, r: u8| -> Vec<u8> { [b, g, r, 255].repeat(16 * 16) };
     let nv_img = r##"{"accent":"#5b8def","menus":[],"panels":[{"id":"demo:nv","title":"Native","w":320,"h":300,"body":[
