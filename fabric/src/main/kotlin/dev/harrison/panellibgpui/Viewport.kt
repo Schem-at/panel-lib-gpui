@@ -22,6 +22,8 @@ object Viewport {
     /** Game panel rect in logical px (x, y, w, h). */
     private var rect: FloatArray? = null
     private var fbo = 0
+    private val colorMaskBuf = java.nio.ByteBuffer.allocateDirect(16)
+    private val clearColorBuf = FloatArray(4)
 
     @JvmStatic fun active() = ow > 0
 
@@ -62,9 +64,9 @@ object Viewport {
         val y1 = fbH - (r[1] * scale).roundToInt(); val y0 = y1 - (r[3] * scale).roundToInt()
 
         val scissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST)
-        val mask = java.nio.ByteBuffer.allocateDirect(16)
-        GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK, mask)
-        val clear = FloatArray(4).also { GL11.glGetFloatv(GL11.GL_COLOR_CLEAR_VALUE, it) }
+        colorMaskBuf.clear()
+        GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK, colorMaskBuf)
+        GL11.glGetFloatv(GL11.GL_COLOR_CLEAR_VALUE, clearColorBuf)
         GL11.glDisable(GL11.GL_SCISSOR_TEST)
         GL11.glColorMask(true, true, true, true)
         GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0)
@@ -77,8 +79,8 @@ object Viewport {
         val filter = if (tw == x1 - x0 && th == y1 - y0) GL11.GL_NEAREST else GL11.GL_LINEAR
         GL30.glBlitFramebuffer(0, 0, tw, th, x0, y0, x1, y1, GL11.GL_COLOR_BUFFER_BIT, filter)
         GL30.glFramebufferTexture2D(GL30.GL_READ_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, 0, 0)
-        GL11.glClearColor(clear[0], clear[1], clear[2], clear[3])
-        GL11.glColorMask(mask.get(0) != 0.toByte(), mask.get(1) != 0.toByte(), mask.get(2) != 0.toByte(), mask.get(3) != 0.toByte())
+        GL11.glClearColor(clearColorBuf[0], clearColorBuf[1], clearColorBuf[2], clearColorBuf[3])
+        GL11.glColorMask(colorMaskBuf.get(0) != 0.toByte(), colorMaskBuf.get(1) != 0.toByte(), colorMaskBuf.get(2) != 0.toByte(), colorMaskBuf.get(3) != 0.toByte())
         if (scissor) GL11.glEnable(GL11.GL_SCISSOR_TEST)
     }
 

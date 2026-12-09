@@ -3,7 +3,7 @@
 //! so it can run inside another application's frame (Minecraft, Sodium, Iris...).
 
 use super::gl_atlas::GlAtlas;
-use gpui::{AtlasTextureId, Background, DevicePixels, PathCurve, PathPaint, PathTile, PrimitiveBatch, Scene, Size};
+use gpui::{AnyWindowHandle, AtlasTextureId, Background, DevicePixels, PathCurve, PathPaint, PathTile, PrimitiveBatch, Scene, Size};
 use glow::HasContext as _;
 use std::{sync::Arc, time::{Duration, Instant}};
 
@@ -27,6 +27,8 @@ impl RenderTimings {
 
 const SHADER_SRC: &str = include_str!("shaders.glsl");
 const DATA_WIDTH: i32 = 2048;
+/// Rotating data-texture ring: prevents glTexSubImage2D from overwriting a texture still in flight on the GPU.
+const DATA_TEX_SLOTS: usize = 3;
 /// Texels per path paint (bounds, content mask, 5 background texels) and per path curve, in the data texture.
 const PATH_PAINT_STRIDE: i32 = 7;
 const PATH_CURVE_STRIDE: i32 = 3;
@@ -105,8 +107,9 @@ enum Cmd {
 struct Gpu {
     programs: Vec<(Kind, Program)>,
     vao: glow::VertexArray,
-    data_tex: glow::Texture,
-    data_rows: i32,
+    data_tex: [glow::Texture; DATA_TEX_SLOTS],
+    data_rows: [i32; DATA_TEX_SLOTS],
+    data_slot: usize,
 }
 
 /// Saved host GL state.
@@ -160,6 +163,10 @@ pub struct GlRenderer {
     failed: bool,
     /// glGetTexLevelParameteriv (glow 0.16 has no wrapper): host texture sizes for cover-fit sprites.
     get_tex_level_iv: Option<unsafe extern "system" fn(u32, i32, u32, *mut i32)>,
+    /// Window + scene generation currently packed in `cmds` and `gpu.data_tex[gpu.data_slot]`.
+    last_packed: Option<(AnyWindowHandle, u64)>,
+    /// True when the last packed scene queried a host texture size (cover-fit), so re-presents must re-pack.
+    has_cover_host_texture: bool,
     last_timings: RenderTimings,
 }
 
@@ -185,6 +192,8 @@ impl GlRenderer {
             path_tiles: Vec::new(),
             cmds: Vec::new(),
             failed: false,
+            last_packed: None,
+            has_cover_host_texture: false,
             last_timings: RenderTimings::default(),
         }
     }
@@ -202,7 +211,9 @@ impl GlRenderer {
     }
 
     /// Draw [scene] into the currently bound draw framebuffer, which is [viewport] device pixels large.
-    pub(crate) fn draw(&mut self, scene: &Scene, viewport: Size<DevicePixels>) {
+    /// `scene_key` identifies the window and scene generation; when unchanged from the previous draw (and no
+    /// host cover-fit texture needs re-querying), the packed commands and data texture are reused as-is.
+    pub(crate) fn draw(&mut self, scene: &Scene, viewport: Size<DevicePixels>, scene_key: (AnyWindowHandle, u64)) {
         if self.failed || viewport.width.0 <= 0 || viewport.height.0 <= 0 {
             return;
         }
@@ -221,17 +232,25 @@ impl GlRenderer {
                     }
                 }
             }
-            let t1 = Instant::now();
-            self.pack(scene);
-            let t2 = Instant::now();
-            log::trace!(target: "panel_gpui_gl", "draw {}x{}: {} cmds, {} texels", viewport.width.0, viewport.height.0, self.cmds.len(), self.data.len() / 4);
-            let (upload, exec, data_bytes) = self.execute(viewport, saved.draw_fbo);
+            let reuse = self.last_packed == Some(scene_key);
+            let t_pack = if reuse {
+                Duration::ZERO
+            } else {
+                let t1 = Instant::now();
+                self.pack(scene);
+                t1.elapsed()
+            };
+            log::trace!(target: "panel_gpui_gl", "draw {}x{}: {} cmds, {} texels (reuse={reuse})", viewport.width.0, viewport.height.0, self.cmds.len(), self.data.len() / 4);
+            let (upload, exec, data_bytes) = self.execute(viewport, saved.draw_fbo, !reuse);
+            if !reuse {
+                self.last_packed = if self.has_cover_host_texture { None } else { Some(scene_key) };
+            }
             let t3 = Instant::now();
             self.restore_state(&saved);
             let t4 = Instant::now();
             self.last_timings = RenderTimings {
                 save: t_save,
-                pack: t2 - t1,
+                pack: t_pack,
                 upload,
                 exec,
                 restore: t4 - t3,
@@ -298,6 +317,7 @@ impl GlRenderer {
     fn pack(&mut self, scene: &Scene) {
         self.data.clear();
         self.cmds.clear();
+        self.has_cover_host_texture = false;
         let data = &mut self.data;
         for batch in scene.batches() {
             match batch {
@@ -387,6 +407,7 @@ impl GlRenderer {
                             uv = [uv[0] / e, uv[1] / e, uv[2] / e, uv[3] / e];
                         }
                         if flags & crate::host_texture::FLAG_COVER != 0 {
+                            self.has_cover_host_texture = true;
                             let size = *host_size.get_or_insert_with(|| unsafe {
                                 Self::host_texture_size(&self.gl, self.get_tex_level_iv, texture_id.index & 0x7fff_ffff)
                             });
@@ -460,7 +481,7 @@ impl GlRenderer {
 
     // ---------------------------------------------------------------- execution
 
-    unsafe fn execute(&mut self, viewport: Size<DevicePixels>, target: Option<glow::Framebuffer>) -> (Duration, Duration, usize) {
+    unsafe fn execute(&mut self, viewport: Size<DevicePixels>, target: Option<glow::Framebuffer>, upload_scene: bool) -> (Duration, Duration, usize) {
         let (w, h) = (viewport.width.0, viewport.height.0);
         let t_upload0 = Instant::now();
         unsafe {
@@ -480,7 +501,7 @@ impl GlRenderer {
             return (t_upload0.elapsed(), Duration::ZERO, 0);
         }
         unsafe {
-            let data_bytes = self.upload_data();
+            let data_bytes = if upload_scene { self.upload_data() } else { 0 };
             let t_exec0 = Instant::now();
             let gl = &self.gl;
             let gpu = self.gpu.as_ref().unwrap();
@@ -498,7 +519,7 @@ impl GlRenderer {
             gl.blend_equation_separate(glow::FUNC_ADD, glow::FUNC_ADD);
             gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(gpu.data_tex));
+            gl.bind_texture(glow::TEXTURE_2D, Some(gpu.data_tex[gpu.data_slot]));
 
             for cmd in &self.cmds {
                 match *cmd {
@@ -552,16 +573,18 @@ impl GlRenderer {
         let rows = ((texels + DATA_WIDTH - 1) / DATA_WIDTH).max(1);
         self.data.resize((rows * DATA_WIDTH * 4) as usize, 0.0);
         let gpu = self.gpu.as_mut().unwrap();
+        gpu.data_slot = (gpu.data_slot + 1) % DATA_TEX_SLOTS;
+        let slot = gpu.data_slot;
         let gl = &self.gl;
         let bytes: &[u8] = bytemuck_cast(&self.data);
         let len = bytes.len();
         unsafe {
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(gpu.data_tex));
-            if rows > gpu.data_rows {
+            gl.bind_texture(glow::TEXTURE_2D, Some(gpu.data_tex[slot]));
+            if rows > gpu.data_rows[slot] {
                 let alloc_rows = (rows as u32).next_power_of_two() as i32;
                 gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, DATA_WIDTH, alloc_rows, 0, glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None));
-                gpu.data_rows = alloc_rows;
+                gpu.data_rows[slot] = alloc_rows;
             }
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, DATA_WIDTH, rows, glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(Some(bytes)));
         }
@@ -578,17 +601,22 @@ impl GlRenderer {
                 programs.push((kind, Self::build_program(gl, kind)?));
             }
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
-            let data_tex = gl.create_texture().map_err(anyhow::Error::msg)?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(data_tex));
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
+            let mut data_tex_vec = Vec::with_capacity(DATA_TEX_SLOTS);
+            for _ in 0..DATA_TEX_SLOTS {
+                let tex = gl.create_texture().map_err(anyhow::Error::msg)?;
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
+                data_tex_vec.push(tex);
+            }
+            let data_tex: [glow::Texture; DATA_TEX_SLOTS] = data_tex_vec.try_into().unwrap();
             log::info!(
                 "embedded GL renderer ready: {} / {}",
                 gl.get_parameter_string(glow::RENDERER),
                 gl.get_parameter_string(glow::VERSION)
             );
-            Ok(Gpu { programs, vao, data_tex, data_rows: 0 })
+            Ok(Gpu { programs, vao, data_tex, data_rows: [0; DATA_TEX_SLOTS], data_slot: DATA_TEX_SLOTS - 1 })
         }
     }
 
@@ -639,8 +667,11 @@ impl GlRenderer {
                     gl.delete_program(p.program);
                 }
                 gl.delete_vertex_array(gpu.vao);
-                gl.delete_texture(gpu.data_tex);
+                for tex in gpu.data_tex {
+                    gl.delete_texture(tex);
+                }
             }
+            self.last_packed = None;
             self.atlas.destroy(gl);
         }
     }

@@ -43,6 +43,10 @@ pub(crate) struct EmbeddedWindowState {
     hit_test_cb: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
     /// Scenes handed to [PlatformWindow::draw]; gpui calls it only for a newly painted scene.
     scenes_drawn: u64,
+    /// Set by [PlatformWindow::prepare_frame] (called only by Window::draw, not re-presents).
+    scene_redrawn: bool,
+    /// Monotonic generation bumped when Window::draw runs or an animated sprite updates in place.
+    scene_gen: u64,
 }
 
 #[derive(Clone)]
@@ -83,6 +87,8 @@ impl EmbeddedWindow {
             appearance_cb: None,
             hit_test_cb: None,
             scenes_drawn: 0,
+            scene_redrawn: false,
+            scene_gen: 0,
         })))
     }
 
@@ -340,11 +346,23 @@ impl PlatformWindow for EmbeddedWindow {
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.borrow_mut().appearance_cb = Some(callback);
     }
+    fn prepare_frame(&self) -> bool {
+        self.0.borrow_mut().scene_redrawn = true;
+        false
+    }
     fn draw(&self, scene: &Scene) {
         let device = self.device_size();
-        let renderer = self.0.borrow().renderer.clone();
-        self.0.borrow_mut().scenes_drawn += 1;
-        renderer.borrow_mut().draw(scene, device);
+        let (handle, renderer, scene_gen) = {
+            let mut state = self.0.borrow_mut();
+            let redrawn = std::mem::take(&mut state.scene_redrawn);
+            let animated = scene.monochrome_sprites.iter().any(|s| s.animation != gpui::SpriteAnimationId::NONE);
+            if redrawn || animated || state.scene_gen == 0 {
+                state.scene_gen += 1;
+            }
+            state.scenes_drawn += 1;
+            (state.handle, state.renderer.clone(), state.scene_gen)
+        };
+        renderer.borrow_mut().draw(scene, device, (handle, scene_gen));
     }
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.0.borrow().atlas.clone()
