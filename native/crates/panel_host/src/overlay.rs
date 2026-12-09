@@ -10,10 +10,11 @@ use crate::{
     widgets::{Ctx, render_nodes},
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Entity, FocusHandle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakFocusHandle, Window, canvas, deferred, div, hsla, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Element, ElementId, Entity, FocusHandle,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakFocusHandle, Window, canvas, deferred, div, hsla, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     IconName, Sizable as _,
@@ -24,7 +25,122 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    time::{Duration, Instant},
 };
+
+/// Render-thread phase timings collected during one gpui `Window::draw` pass.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct DrawStats {
+    pub overlay_render: Duration,
+    pub req_layout: Duration,
+    pub taffy: Duration,
+    pub prepaint: Duration,
+    pub paint: Duration,
+    pub chart_paths: Duration,
+}
+
+thread_local! {
+    static DRAW_STATS: Cell<DrawStats> = Cell::new(DrawStats::default());
+    static REQ_LAYOUT_END: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+pub fn reset_draw_stats() {
+    DRAW_STATS.with(|s| s.set(DrawStats::default()));
+    REQ_LAYOUT_END.with(|t| t.set(None));
+}
+
+pub fn take_draw_stats() -> DrawStats {
+    DRAW_STATS.with(|s| s.take())
+}
+
+pub fn record_chart_path(dur: Duration) {
+    DRAW_STATS.with(|s| {
+        let mut cur = s.get();
+        cur.chart_paths += dur;
+        s.set(cur);
+    });
+}
+
+/// Transparent wrapper around the overlay's root element that times gpui's layout/prepaint/paint phases.
+struct MeasureElement {
+    child: AnyElement,
+}
+
+impl Element for MeasureElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let t0 = Instant::now();
+        let layout_id = self.child.request_layout(window, cx);
+        let now = Instant::now();
+        DRAW_STATS.with(|s| {
+            let mut cur = s.get();
+            cur.req_layout += now - t0;
+            s.set(cur);
+        });
+        REQ_LAYOUT_END.with(|t| t.set(Some(now)));
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let t0 = Instant::now();
+        if let Some(end) = REQ_LAYOUT_END.with(|t| t.take()) {
+            DRAW_STATS.with(|s| {
+                let mut cur = s.get();
+                cur.taffy += t0.saturating_duration_since(end);
+                s.set(cur);
+            });
+        }
+        self.child.prepaint(window, cx);
+        DRAW_STATS.with(|s| {
+            let mut cur = s.get();
+            cur.prepaint += t0.elapsed();
+            s.set(cur);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let t0 = Instant::now();
+        self.child.paint(window, cx);
+        DRAW_STATS.with(|s| {
+            let mut cur = s.get();
+            cur.paint += t0.elapsed();
+            s.set(cur);
+        });
+    }
+}
 
 pub const TOOLBAR_H: f32 = 30.;
 const GUIDE_EDGE: f32 = 56.;
@@ -891,6 +1007,7 @@ fn clamp_pos(p: Point<Pixels>, w: f32, vp: gpui::Size<Pixels>) -> Point<Pixels> 
 
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t_render0 = Instant::now();
         let viewport = window.viewport_size();
         // Floats requested from dock toolbars or by dropping a tab on the game area.
         let reqs: Vec<_> = self.float_req.borrow_mut().drain(..).collect();
@@ -939,7 +1056,7 @@ impl Render for Overlay {
         let guide = self.render_guide(accent, viewport);
         let entity = cx.entity();
         let probe = self.probe.clone();
-        div()
+        let root = div()
             .size_full()
             .relative()
             .text_color(text())
@@ -995,6 +1112,13 @@ impl Render for Overlay {
                 .absolute()
                 .size_full(),
             )
+            .into_any_element();
+        DRAW_STATS.with(|s| {
+            let mut cur = s.get();
+            cur.overlay_render += t_render0.elapsed();
+            s.set(cur);
+        });
+        MeasureElement { child: root }
     }
 }
 

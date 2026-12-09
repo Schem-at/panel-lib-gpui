@@ -1,24 +1,124 @@
 //! The embedded platform and its public facade, [EmbeddedApp].
 
-use super::{dispatcher::EmbeddedDispatcher, gl_atlas::GlAtlas, gl_renderer::{GlRenderer, RenderTimings}, window::EmbeddedWindow};
+use super::{dispatcher::EmbeddedDispatcher, gl_atlas::{AtlasStats, GlAtlas}, gl_renderer::{GlRenderer, RenderTimings}, window::EmbeddedWindow};
 use gpui::{
     Action, ActivityGuard, AnyWindowHandle, App, Application, ApplicationHandle, AssetSource, BackgroundExecutor, Bounds,
-    ClipboardItem, CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, Keymap,
-    Menu, MenuItem, PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformInput,
-    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, Point, RequestFrameOptions,
-    OperatingSystem, PlatformInfo, PlatformTarget, Size, Task, ThermalState, WindowAppearance, WindowParams, px,
+    ClipboardItem, CursorStyle, DevicePixels, DisplayId, DummyKeyboardMapper, Font, FontId, FontMetrics, FontRun,
+    ForegroundExecutor, GlyphId, Hsla, Keymap, LineLayout, Menu, MenuItem, MissingGlyphSink, OperatingSystem,
+    PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformInfo, PlatformInput, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, Point, RenderGlyphParams, RequestFrameOptions, Size,
+    Task, TextRenderingMode, ThermalState, WindowAppearance, WindowParams, px,
 };
 use anyhow::Result;
 use futures::channel::oneshot;
 use parking_lot::Mutex;
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     ffi::OsString,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// Text-system call counts and wall time during the most recent [EmbeddedApp::frame].
+/// `layout_calls` counts [PlatformTextSystem::layout_line] calls (i.e. gpui LineLayoutCache misses).
+#[derive(Default, Clone, Copy, Debug)]
+pub struct TextTimings {
+    pub layout_calls: u32,
+    pub layout_time: Duration,
+    pub raster_calls: u32,
+    pub raster_time: Duration,
+    pub font_id_calls: u32,
+    pub font_id_time: Duration,
+}
+
+struct InstrumentedTextSystem {
+    inner: Arc<dyn PlatformTextSystem>,
+    diagnostics: Box<dyn Fn() -> String + Send + Sync>,
+    timings: Mutex<TextTimings>,
+}
+
+impl InstrumentedTextSystem {
+    fn new(inner: Arc<dyn PlatformTextSystem>, diagnostics: Box<dyn Fn() -> String + Send + Sync>) -> Arc<Self> {
+        Arc::new(Self { inner, diagnostics, timings: Mutex::new(TextTimings::default()) })
+    }
+    fn reset(&self) {
+        *self.timings.lock() = TextTimings::default();
+    }
+    fn snapshot(&self) -> TextTimings {
+        *self.timings.lock()
+    }
+    fn diagnostics(&self) -> String {
+        (self.diagnostics)()
+    }
+}
+
+impl PlatformTextSystem for InstrumentedTextSystem {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.inner.add_fonts(fonts)
+    }
+    fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
+        self.inner.set_missing_glyph_sink(sink)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        self.inner.all_font_names()
+    }
+    fn font_id(&self, descriptor: &Font) -> Result<FontId> {
+        let t0 = Instant::now();
+        let r = self.inner.font_id(descriptor);
+        let mut s = self.timings.lock();
+        s.font_id_calls += 1;
+        s.font_id_time += t0.elapsed();
+        r
+    }
+    fn prewarm_fonts(&self, font_ids: &[FontId]) {
+        self.inner.prewarm_fonts(font_ids)
+    }
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        self.inner.font_metrics(font_id)
+    }
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        self.inner.typographic_bounds(font_id, glyph_id)
+    }
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        self.inner.advance(font_id, glyph_id)
+    }
+    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+        self.inner.glyph_for_char(font_id, ch)
+    }
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        let t0 = Instant::now();
+        let r = self.inner.glyph_raster_bounds(params);
+        let mut s = self.timings.lock();
+        s.raster_calls += 1;
+        s.raster_time += t0.elapsed();
+        r
+    }
+    fn rasterize_glyph(&self, params: &RenderGlyphParams, raster_bounds: Bounds<DevicePixels>) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        let t0 = Instant::now();
+        let r = self.inner.rasterize_glyph(params, raster_bounds);
+        let mut s = self.timings.lock();
+        s.raster_calls += 1;
+        s.raster_time += t0.elapsed();
+        r
+    }
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let t0 = Instant::now();
+        let r = self.inner.layout_line(text, font_size, runs);
+        let mut s = self.timings.lock();
+        s.layout_calls += 1;
+        s.layout_time += t0.elapsed();
+        r
+    }
+    fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+        self.inner.recommended_rendering_mode(font_id, font_size)
+    }
+    fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
+        self.inner.glyph_dilation_for_color(color)
+    }
+}
 
 /// Services the host application provides to the embedded platform. Called on the main (render) thread.
 pub trait EmbeddedHost: 'static {
@@ -67,7 +167,7 @@ pub(crate) struct EmbeddedPlatform {
     dispatcher: Arc<EmbeddedDispatcher>,
     background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
-    text_system: Arc<dyn PlatformTextSystem>,
+    text_system: Arc<InstrumentedTextSystem>,
     display: Rc<EmbeddedDisplay>,
     atlas: Arc<GlAtlas>,
     renderer: Rc<RefCell<GlRenderer>>,
@@ -79,26 +179,30 @@ pub(crate) struct EmbeddedPlatform {
     quit_requested: Cell<bool>,
 }
 
-fn create_text_system() -> Arc<dyn PlatformTextSystem> {
+fn create_text_system() -> (Arc<dyn PlatformTextSystem>, Box<dyn Fn() -> String + Send + Sync>) {
     #[cfg(target_os = "macos")]
     {
-        return Arc::new(gpui_apple::AppleTextSystem::new());
+        return (Arc::new(gpui_apple::AppleTextSystem::new()), Box::new(|| "apple".into()));
     }
     #[cfg(target_os = "linux")]
     {
         // Fallback family: panel-lib bundles Inter (added at startup).
-        return Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
+        return (Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter")), Box::new(|| "cosmic".into()));
     }
     #[cfg(target_os = "windows")]
     {
         // DirectWrite rasterizes glyphs to CPU bitmaps for our GL atlas.
         match gpui_windows::DirectWriteTextSystem::new() {
-            Ok(ts) => return Arc::new(ts),
+            Ok(ts) => {
+                let ts = Arc::new(ts);
+                let diag = ts.clone();
+                return (ts, Box::new(move || diag.diagnostic_summary()));
+            }
             Err(e) => log::error!("DirectWrite text system unavailable: {e:#}"),
         }
     }
     #[allow(unreachable_code)]
-    Arc::new(gpui::NoopTextSystem::new())
+    (Arc::new(gpui::NoopTextSystem::new()), Box::new(|| "noop".into()))
 }
 
 impl EmbeddedPlatform {
@@ -287,11 +391,12 @@ impl EmbeddedApp {
         let dispatcher = EmbeddedDispatcher::new();
         let atlas = Arc::new(GlAtlas::new());
         let renderer = Rc::new(RefCell::new(unsafe { GlRenderer::new(gl_loader, atlas.clone()) }));
+        let (raw_text_system, text_diag) = create_text_system();
         let platform = Rc::new(EmbeddedPlatform {
             background_executor: BackgroundExecutor::new(dispatcher.clone()),
             foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
             dispatcher,
-            text_system: create_text_system(),
+            text_system: InstrumentedTextSystem::new(raw_text_system, text_diag),
             display: Rc::new(EmbeddedDisplay {
                 bounds: Mutex::new(Bounds { origin: Point::default(), size: Size { width: px(1920.), height: px(1080.) } }),
                 uuid: uuid::Uuid::new_v4(),
@@ -351,6 +456,7 @@ impl EmbeddedApp {
     /// Lay out (if dirty) and draw the window into the currently bound draw framebuffer.
     pub fn frame(&self, window: AnyWindowHandle, force_render: bool) {
         self.platform.renderer.borrow_mut().reset_timings();
+        self.platform.text_system.reset();
         if let Some(w) = self.platform.window(window) {
             w.request_frame(RequestFrameOptions {
                 require_presentation: true,
@@ -364,6 +470,21 @@ impl EmbeddedApp {
     /// Sub-stage timings of the GL draw performed during the most recent [Self::frame].
     pub fn last_render_timings(&self) -> RenderTimings {
         self.platform.renderer.borrow().last_timings()
+    }
+
+    /// Text-system shaping/rasterization counts and wall time during the most recent [Self::frame].
+    pub fn last_text_timings(&self) -> TextTimings {
+        self.platform.text_system.snapshot()
+    }
+
+    /// Snapshot of sprite/glyph atlas counts and texture allocation/drop counters.
+    pub fn atlas_stats(&self) -> AtlasStats {
+        self.platform.atlas.stats()
+    }
+
+    /// Platform text-system diagnostics (DirectWrite resolved fonts, caches and fallbacks on Windows).
+    pub fn text_diagnostics(&self) -> String {
+        self.platform.text_system.diagnostics()
     }
 
     /// Deliver an input event. Returns gpui's dispatch result.

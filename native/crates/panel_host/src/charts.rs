@@ -15,6 +15,7 @@ fn stroke_polyline(window: &mut Window, pts: &[Point<Pixels>], width: f32, color
     if pts.len() < 2 {
         return;
     }
+    let t0 = std::time::Instant::now();
     let mut pb = PathBuilder::stroke(px(width));
     pb.move_to(pts[0]);
     for p in &pts[1..] {
@@ -23,12 +24,14 @@ fn stroke_polyline(window: &mut Window, pts: &[Point<Pixels>], width: f32, color
     if let Ok(path) = pb.build() {
         window.paint_path(path, color);
     }
+    crate::overlay::record_chart_path(t0.elapsed());
 }
 
 fn fill_polygon(window: &mut Window, pts: &[Point<Pixels>], color: Hsla) {
     if pts.len() < 3 {
         return;
     }
+    let t0 = std::time::Instant::now();
     let mut pb = PathBuilder::fill();
     pb.move_to(pts[0]);
     for p in &pts[1..] {
@@ -38,6 +41,7 @@ fn fill_polygon(window: &mut Window, pts: &[Point<Pixels>], color: Hsla) {
     if let Ok(path) = pb.build() {
         window.paint_path(path, color);
     }
+    crate::overlay::record_chart_path(t0.elapsed());
 }
 
 fn arc_points(center: Point<Pixels>, r: f32, from: f32, to: f32) -> Vec<Point<Pixels>> {

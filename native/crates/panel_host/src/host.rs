@@ -38,6 +38,7 @@ pub struct Host {
     pub frames: u64,
     prof: Prof,
     gl_finish: Option<unsafe extern "C" fn()>,
+    logged_dock_diag: bool,
 }
 
 fn mods(bits: i32) -> Modifiers {
@@ -152,7 +153,7 @@ impl Host {
         let overlay = overlay_slot.borrow_mut().take().ok_or_else(|| anyhow::anyhow!("overlay view not created"))?;
         app.set_active(window, true);
         log::info!(target: "panel_host", "gpui overlay ready ({}x{} @{scale})", f32::from(logical.width), f32::from(logical.height));
-        Ok(Self {
+        let host = Self {
             app,
             window,
             overlay,
@@ -168,7 +169,10 @@ impl Host {
             frames: 0,
             prof: Prof::default(),
             gl_finish,
-        })
+            logged_dock_diag: false,
+        };
+        host.log_diagnostics("startup");
+        Ok(host)
     }
 
     pub fn set_tree_json(&mut self, json: &str) -> anyhow::Result<()> {
@@ -242,13 +246,31 @@ impl Host {
         let t0 = std::time::Instant::now();
         self.app.pump(Duration::from_millis(4));
         let t1 = std::time::Instant::now();
+        crate::overlay::reset_draw_stats();
+        let cyc0 = thread_cycles();
         self.app.frame(self.window, false);
+        let cyc1 = thread_cycles();
         let frame_dur = t1.elapsed();
+        let draw = crate::overlay::take_draw_stats();
         let gl = self.app.last_render_timings();
+        let text = self.app.last_text_timings();
         let gl_total = if gl.drew { gl.total() } else { Duration::ZERO };
         self.prof.add(2, t1 - t0);
         self.prof.add(3, frame_dur);
         self.prof.add(5, frame_dur.saturating_sub(gl_total));
+        self.prof.add(11, draw.overlay_render);
+        self.prof.add(12, draw.req_layout);
+        self.prof.add(13, draw.taffy);
+        self.prof.add(14, draw.prepaint);
+        self.prof.add(15, draw.paint);
+        self.prof.add(16, draw.chart_paths);
+        self.prof.add(17, text.layout_time);
+        self.prof.add(18, text.raster_time);
+        self.prof.add_scalar(0, text.layout_calls as f32);
+        self.prof.add_scalar(1, text.raster_calls as f32);
+        self.prof.add_scalar(2, text.font_id_calls as f32);
+        self.prof.add_scalar(3, cyc1.saturating_sub(cyc0) as f32 / 1_000_000.);
+        self.prof.cpu = current_processor();
         if gl.drew {
             self.prof.add(6, gl.save);
             self.prof.add(7, gl.pack);
@@ -256,6 +278,10 @@ impl Host {
             self.prof.add(9, gl.exec);
             self.prof.add(10, gl.restore);
             self.prof.data_kb = gl.data_bytes as f32 / 1024.;
+            self.prof.quads = gl.quads;
+            self.prof.sprites = gl.sprites;
+            self.prof.paths = gl.paths;
+            self.prof.path_tiles = gl.path_tiles;
         }
         if self.prof.gpu {
             let t2 = std::time::Instant::now();
@@ -263,6 +289,72 @@ impl Host {
             self.prof.add(4, t2.elapsed());
         }
         self.frames += 1;
+        if !self.logged_dock_diag && self.any_docked() {
+            self.logged_dock_diag = true;
+            self.log_diagnostics("on_dock");
+        }
+    }
+
+    fn any_docked(&self) -> bool {
+        let o = self.overlay.clone();
+        self.app.update(|cx| o.read(cx).any_docked())
+    }
+
+    /// Log per-launch font resolution, DirectWrite fallback/cache state, glyph atlas counts, and a brief CPU speed
+    /// calibration once at startup and once when the first panel docks.
+    fn log_diagnostics(&self, tag: &str) {
+        let probes: [(&str, gpui::FontWeight); 9] = [
+            ("Inter", gpui::FontWeight::NORMAL),
+            ("Inter", gpui::FontWeight::MEDIUM),
+            ("Inter", gpui::FontWeight::SEMIBOLD),
+            ("OpenMono", gpui::FontWeight::NORMAL),
+            ("OpenMono", gpui::FontWeight::MEDIUM),
+            ("OpenMono", gpui::FontWeight::SEMIBOLD),
+            (crate::style::mono_font(), gpui::FontWeight::NORMAL),
+            (crate::widgets::ICON_FONT, gpui::FontWeight::BLACK),
+            (".SystemUIFont", gpui::FontWeight::NORMAL),
+        ];
+        let fonts = self.app.update(|cx| {
+            let ts = cx.text_system();
+            probes
+                .iter()
+                .map(|(fam, w)| {
+                    let mut f = gpui::font(*fam);
+                    f.weight = *w;
+                    let id = ts.resolve_font(&f);
+                    let upm = ts.units_per_em(id);
+                    let asc = f32::from(ts.ascent(id, px(13.)));
+                    format!("{fam}@{}=id{}(upm={upm},asc={asc:.1})", w.0 as i32, id.0)
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let atlas = self.app.atlas_stats();
+        let text_diag = self.app.text_diagnostics();
+        let (cal_ms, cal_mcycles) = cpu_calibration();
+        let (cpu, prio, pclass) = thread_sched_info();
+        log::info!(
+            target: "panel_host",
+            "diag[{tag}] frames={} vp={}x{}@{} cpu={} prio={} pclass={:#x} cal={:.2}ms/{:.2}Mc | atlas(mono={} poly={} tiles={} allocs={} rem={} created={} dropped={}) | fonts=[{}] | {}",
+            self.frames,
+            f32::from(self.viewport.0.width),
+            f32::from(self.viewport.0.height),
+            self.viewport.1,
+            cpu,
+            prio,
+            pclass,
+            cal_ms,
+            cal_mcycles,
+            atlas.mono_textures,
+            atlas.poly_textures,
+            atlas.tiles,
+            atlas.allocs,
+            atlas.removes,
+            atlas.textures_created,
+            atlas.textures_dropped,
+            fonts,
+            text_diag,
+        );
     }
 
     fn dispatch(&mut self, input: PlatformInput) -> bool {
@@ -483,10 +575,18 @@ impl Host {
 #[derive(Default)]
 pub struct Prof {
     /// 0 parse, 1 set_tree, 2 pump, 3 frame, 4 gpu_finish,
-    /// 5 gpui_draw (frame - gl), 6 gl_save, 7 gl_pack, 8 gl_upload, 9 gl_exec, 10 gl_restore.
-    ms: [f32; 11],
+    /// 5 gpui_draw (frame - gl), 6 gl_save, 7 gl_pack, 8 gl_upload, 9 gl_exec, 10 gl_restore,
+    /// 11 render, 12 req_layout, 13 taffy, 14 prepaint, 15 paint, 16 charts, 17 text_ms, 18 raster_ms.
+    ms: [f32; 19],
+    /// Scalar EMAs: 0 text_misses, 1 raster_calls, 2 font_id_calls, 3 frame_mcycles.
+    scalars: [f32; 4],
     pub json_kb: f32,
     pub data_kb: f32,
+    pub quads: usize,
+    pub sprites: usize,
+    pub paths: usize,
+    pub path_tiles: usize,
+    pub cpu: i32,
     /// Also time a glFinish after each frame (GPU cost of the overlay); toggled by the "profile" command.
     pub gpu: bool,
 }
@@ -496,25 +596,118 @@ impl Prof {
         let v = d.as_secs_f32() * 1000.;
         self.ms[i] = if self.ms[i] == 0. { v } else { self.ms[i] * 0.9 + v * 0.1 };
     }
+    fn add_scalar(&mut self, i: usize, v: f32) {
+        self.scalars[i] = if self.scalars[i] == 0. { v } else { self.scalars[i] * 0.9 + v * 0.1 };
+    }
     fn json(&self) -> serde_json::Value {
         let r = |v: f32| (v * 100.).round() / 100.;
+        let r1 = |v: f32| (v * 10.).round() / 10.;
         serde_json::json!({
             "parse": r(self.ms[0]),
             "set_tree": r(self.ms[1]),
             "pump": r(self.ms[2]),
             "frame": r(self.ms[3]),
             "gpui_draw": r(self.ms[5]),
+            "render": r(self.ms[11]),
+            "req_layout": r(self.ms[12]),
+            "taffy": r(self.ms[13]),
+            "prepaint": r(self.ms[14]),
+            "paint": r(self.ms[15]),
+            "charts": r(self.ms[16]),
+            "text_ms": r(self.ms[17]),
+            "text_misses": r1(self.scalars[0]),
+            "raster_ms": r(self.ms[18]),
+            "raster_calls": r1(self.scalars[1]),
+            "font_id_calls": r1(self.scalars[2]),
             "gl_save": r(self.ms[6]),
             "gl_pack": r(self.ms[7]),
             "gl_upload": r(self.ms[8]),
             "gl_exec": r(self.ms[9]),
             "gl_restore": r(self.ms[10]),
             "gpu_finish": r(self.ms[4]),
+            "mcycles": r(self.scalars[3]),
+            "cpu": self.cpu,
+            "quads": self.quads,
+            "sprites": self.sprites,
+            "paths": self.paths,
+            "path_tiles": self.path_tiles,
             "tree_kb": r(self.json_kb),
             "data_kb": r(self.data_kb),
             "gpu": self.gpu,
         })
     }
+}
+
+#[cfg(target_os = "windows")]
+fn thread_cycles() -> u64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut c_void;
+        fn QueryThreadCycleTime(thread: *mut c_void, cycle_time: *mut u64) -> i32;
+    }
+    let mut cycles = 0u64;
+    unsafe {
+        QueryThreadCycleTime(GetCurrentThread(), &mut cycles);
+    }
+    cycles
+}
+
+#[cfg(not(target_os = "windows"))]
+fn thread_cycles() -> u64 {
+    0
+}
+
+#[cfg(target_os = "windows")]
+fn current_processor() -> i32 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcessorNumber() -> u32;
+    }
+    unsafe { GetCurrentProcessorNumber() as i32 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn current_processor() -> i32 {
+    -1
+}
+
+#[cfg(target_os = "windows")]
+fn thread_sched_info() -> (i32, i32, u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut c_void;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetCurrentProcessorNumber() -> u32;
+        fn GetThreadPriority(thread: *mut c_void) -> i32;
+        fn GetPriorityClass(process: *mut c_void) -> u32;
+    }
+    unsafe {
+        (
+            GetCurrentProcessorNumber() as i32,
+            GetThreadPriority(GetCurrentThread()),
+            GetPriorityClass(GetCurrentProcess()),
+        )
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn thread_sched_info() -> (i32, i32, u32) {
+    (-1, 0, 0)
+}
+
+/// Fixed 2M-step dependent integer loop (~0.5ms at 3-4 GHz) to spot per-launch CPU clock / vCPU throttling.
+fn cpu_calibration() -> (f32, f32) {
+    let t0 = Instant::now();
+    let c0 = thread_cycles();
+    let mut x = std::hint::black_box(0x9e37_79b9_7f4a_7c15u64);
+    for _ in 0..2_000_000u32 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    }
+    std::hint::black_box(x);
+    let c1 = thread_cycles();
+    let ms = t0.elapsed().as_secs_f32() * 1000.;
+    let mc = c1.saturating_sub(c0) as f32 / 1_000_000.;
+    (ms, mc)
 }
 
 impl Host {

@@ -15,6 +15,18 @@ use std::borrow::Cow;
 const DEFAULT_ATLAS_SIZE: i32 = 1024;
 const MAX_ATLAS_SIZE: i32 = 8192;
 
+/// Snapshot of sprite/glyph atlas state for per-launch diagnostics.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct AtlasStats {
+    pub mono_textures: usize,
+    pub poly_textures: usize,
+    pub tiles: usize,
+    pub allocs: u64,
+    pub removes: u64,
+    pub textures_created: u64,
+    pub textures_dropped: u64,
+}
+
 pub(crate) struct GlAtlas(Mutex<GlAtlasState>);
 
 #[derive(Default)]
@@ -24,6 +36,10 @@ struct GlAtlasState {
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
     /// Textures to delete on the GL thread.
     garbage: Vec<glow::Texture>,
+    allocs: u64,
+    removes: u64,
+    textures_created: u64,
+    textures_dropped: u64,
 }
 
 struct GlAtlasTexture {
@@ -38,6 +54,19 @@ struct GlAtlasTexture {
 impl GlAtlas {
     pub(crate) fn new() -> Self {
         GlAtlas(Mutex::new(GlAtlasState::default()))
+    }
+
+    pub(crate) fn stats(&self) -> AtlasStats {
+        let state = self.0.lock();
+        AtlasStats {
+            mono_textures: state.monochrome.iter().filter(|t| t.is_some()).count(),
+            poly_textures: state.polychrome.iter().filter(|t| t.is_some()).count(),
+            tiles: state.tiles_by_key.len(),
+            allocs: state.allocs,
+            removes: state.removes,
+            textures_created: state.textures_created,
+            textures_dropped: state.textures_dropped,
+        }
     }
 
     /// Create missing GL textures and upload queued tiles. Must run with the GL context current.
@@ -106,6 +135,9 @@ impl GlAtlasState {
         let index = slot.unwrap_or(list.len());
         let side_w = size.width.0.max(DEFAULT_ATLAS_SIZE).min(MAX_ATLAS_SIZE);
         let side_h = size.height.0.max(DEFAULT_ATLAS_SIZE).min(MAX_ATLAS_SIZE);
+        self.textures_created += 1;
+        log::info!(target: "panel_gpui_gl", "atlas alloc {:?}#{index} {side_w}x{side_h} (created={})", kind, self.textures_created);
+        let list = self.list(kind);
         let texture = GlAtlasTexture {
             id: AtlasTextureId { index: index as u32, kind },
             allocator: BucketedAtlasAllocator::new(etagere::size2(side_w, side_h)),
@@ -250,6 +282,7 @@ impl PlatformAtlas for GlAtlas {
         let texture = list[tile.texture_id.index as usize].as_mut().unwrap();
         texture.pending.push((tile.bounds, bytes.into_owned()));
         lock.tiles_by_key.insert(key.clone(), tile.clone());
+        lock.allocs += 1;
         Ok(Some(tile))
     }
 
@@ -258,6 +291,7 @@ impl PlatformAtlas for GlAtlas {
         let Some(tile) = lock.tiles_by_key.remove(key) else {
             return;
         };
+        lock.removes += 1;
         let id = tile.texture_id;
         let list = lock.list(id.kind);
         let Some(slot) = list.get_mut(id.index as usize) else {
@@ -272,6 +306,8 @@ impl PlatformAtlas for GlAtlas {
             }
         }
         if let Some(t) = drop_texture {
+            lock.textures_dropped += 1;
+            log::info!(target: "panel_gpui_gl", "atlas drop {:?}#{} (dropped={})", id.kind, id.index, lock.textures_dropped);
             lock.garbage.push(t);
         }
     }

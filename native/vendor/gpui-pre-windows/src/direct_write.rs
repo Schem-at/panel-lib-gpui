@@ -65,6 +65,8 @@ struct DirectWriteState {
     font_to_font_id: HashMap<Font, FontId>,
     font_info_cache: HashMap<usize, FontId>,
     layout_line_scratch: Vec<u16>,
+    fallback_hits: u64,
+    fallback_families: Vec<String>,
 }
 
 impl DirectWriteTextSystem {
@@ -116,8 +118,36 @@ impl DirectWriteTextSystem {
                 font_to_font_id: HashMap::default(),
                 font_info_cache: HashMap::default(),
                 layout_line_scratch: Vec::new(),
+                fallback_hits: 0,
+                fallback_families: Vec::new(),
             }),
         })
+    }
+
+    /// Snapshot of DirectWrite font/cache/fallback state for per-launch diagnostics.
+    pub fn diagnostic_summary(&self) -> String {
+        let state = self.state.read();
+        let custom_ptr = state.custom_font_collection.as_raw();
+        let mut resolved = Vec::with_capacity(state.fonts.len());
+        for (i, info) in state.fonts.iter().enumerate() {
+            let src = if info.font_collection.as_raw() == custom_ptr { "custom" } else { "sys" };
+            let actual = font_face_to_font(&info.font_face, &self.components.locale)
+                .map(|f| format!("{}@{}", f.family, f.weight.0 as i32))
+                .unwrap_or_else(|| "?".into());
+            let req = info.font_family_h.to_string_lossy();
+            resolved.push(format!("{i}:{req}->{actual}[{src}]"));
+        }
+        format!(
+            "dwrite(sys_ui={} subpixel={} fonts={} map={} face_cache={} fallback_hits={} fallback_fams=[{}] resolved=[{}])",
+            self.components.system_ui_font_name,
+            self.components.system_subpixel_rendering,
+            state.fonts.len(),
+            state.font_to_font_id.len(),
+            state.font_info_cache.len(),
+            state.fallback_hits,
+            state.fallback_families.join(","),
+            resolved.join("; "),
+        )
     }
 }
 
@@ -1335,6 +1365,11 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 || {
                     let font = font_face_to_font(font_face, &self.locale)
                         .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
+                    context.text_system.fallback_hits += 1;
+                    let fam = font.family.to_string();
+                    if !context.text_system.fallback_families.contains(&fam) {
+                        context.text_system.fallback_families.push(fam);
+                    }
                     let font_id = match context.text_system.font_to_font_id.get(&font) {
                         Some(&font_id) => font_id,
                         None => context

@@ -9,6 +9,7 @@ mod host_texture;
 mod platform;
 mod window;
 
+pub use gl_atlas::AtlasStats;
 pub use gl_renderer::RenderTimings;
 pub use host_texture::host_texture_image;
-pub use platform::{EmbeddedApp, EmbeddedHost};
+pub use platform::{EmbeddedApp, EmbeddedHost, TextTimings};

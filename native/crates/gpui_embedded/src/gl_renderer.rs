@@ -16,6 +16,10 @@ pub struct RenderTimings {
     pub exec: Duration,
     pub restore: Duration,
     pub data_bytes: usize,
+    pub quads: usize,
+    pub sprites: usize,
+    pub paths: usize,
+    pub path_tiles: usize,
     pub drew: bool,
 }
 
@@ -255,6 +259,10 @@ impl GlRenderer {
                 exec,
                 restore: t4 - t3,
                 data_bytes,
+                quads: scene.quads.len(),
+                sprites: scene.monochrome_sprites.len() + scene.polychrome_sprites.len(),
+                paths: scene.paths.len(),
+                path_tiles: scene.paths.iter().map(|p| p.tile_count()).sum(),
                 drew: true,
             };
         }
