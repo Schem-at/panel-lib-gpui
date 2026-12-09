@@ -55,10 +55,13 @@ host*. `native/examples/extended_host` is a complete one (it registers `example.
    ```rust
    #[unsafe(no_mangle)]
    pub extern "system" fn JNI_OnLoad(vm: jni::JavaVM, _: *mut std::ffi::c_void) -> jni::sys::jint {
+       panel_host::assets::add_source(flow_editor_ui::icons::StudioAssets); // if your views bring their own SVGs
        register_view("flow.code", code);
        panel_host::jni_api::on_load(vm)
    }
    ```
+   `panel_host::assets::add_source` registers any `gpui::AssetSource` so the host queries your custom asset paths
+   before falling back to the built-in gpui-component / Lucide icon catalog.
 2. The same `[patch.crates-io]` entries as panel-lib's `native/Cargo.toml` (its gpui-component and
    gpui-pre-windows), so the whole library has one gpui-component. `cargo tree -d` must not show two gpui-pre.
 3. The mod ships the library as `natives/<os>-<arch>/<lib file>` (`linux-x86_64/libNAME.so`,
