@@ -25,6 +25,8 @@ default = ["jni-onload"]
 # Exports JNI_OnLoad. Extended hosts (crates that link panel_host and add native views) turn it off and export
 # their own, which calls panel_host::jni_api::on_load.
 jni-onload = []
+# Experimental: use mimalloc as panel_host's #[global_allocator] (wrapped in CountingAlloc) for A/B testing.
+mimalloc = ["dep:mimalloc"]
 
 [dependencies]
 gpui.workspace = true
@@ -40,3 +42,4 @@ image = { version = "0.25.1", default-features = false }
 smallvec = "1.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"], optional = true }

@@ -1,4 +1,5 @@
 //! panel-lib-gpui native host: a gpui overlay embedded in Minecraft's GL context, driven over JNI.
+pub mod alloc_stats;
 pub mod assets;
 pub mod charts;
 pub mod demo;

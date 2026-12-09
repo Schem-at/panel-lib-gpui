@@ -21,6 +21,7 @@ val buildableVersions = listOf("1.21.8", "1.21.9", "1.21.10", "1.21.11", "26.1",
 // ---- native host (Rust cdylib): built once, packaged as separate Minecraft-independent Fabric mods -----------
 val nativeDir = rootProject.file("../native")
 val nativeProfile = (findProperty("native_profile") as String?) ?: "release"
+val cargoFeatures = (findProperty("cargo_features") as String?)?.trim()?.takeIf { it.isNotEmpty() }
 val currentOs = OperatingSystem.current()
 val currentArch = System.getProperty("os.arch").let { if (it == "aarch64" || it == "arm64") "aarch64" else "x86_64" }
 val currentOsTag = when { currentOs.isMacOsX -> "macos"; currentOs.isWindows -> "windows"; else -> "linux" }
@@ -51,7 +52,12 @@ val cargoBuild = tasks.register<Exec>("cargoBuild") {
     description = "Builds the panel_host native library with cargo."
     dependsOn(checkHostAbi)
     workingDir = nativeDir
-    commandLine(listOfNotNull("cargo", "build", "-p", "panel_host", "--lib", if (nativeProfile == "release") "--release" else null))
+    val cmd = mutableListOf("cargo", "build", "-p", "panel_host", "--lib")
+    if (nativeProfile == "release") cmd += "--release"
+    if (cargoFeatures != null) cmd += listOf("--features", cargoFeatures)
+    commandLine(cmd)
+    inputs.property("nativeProfile", nativeProfile)
+    inputs.property("cargoFeatures", cargoFeatures ?: "")
     // Everything cargo builds from (the vendored gpui-component too), so Gradle reruns cargo when any of it changes.
     inputs.dir(nativeDir.resolve("crates"))
     inputs.dir(nativeDir.resolve("vendor"))

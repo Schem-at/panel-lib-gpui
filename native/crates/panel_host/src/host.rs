@@ -39,6 +39,10 @@ pub struct Host {
     prof: Prof,
     gl_finish: Option<unsafe extern "C" fn()>,
     logged_dock_diag: bool,
+    docked_since: Option<Instant>,
+    logged_dock_3s_diag: bool,
+    /// Pre-allocated scratch buffer touched by `mcal_touch` to measure memory bandwidth/EPT without malloc.
+    cal_buf: Vec<u8>,
 }
 
 fn mods(bits: i32) -> Modifiers {
@@ -153,7 +157,7 @@ impl Host {
         let overlay = overlay_slot.borrow_mut().take().ok_or_else(|| anyhow::anyhow!("overlay view not created"))?;
         app.set_active(window, true);
         log::info!(target: "panel_host", "gpui overlay ready ({}x{} @{scale})", f32::from(logical.width), f32::from(logical.height));
-        let host = Self {
+        let mut host = Self {
             app,
             window,
             overlay,
@@ -170,6 +174,9 @@ impl Host {
             prof: Prof::default(),
             gl_finish,
             logged_dock_diag: false,
+            docked_since: None,
+            logged_dock_3s_diag: false,
+            cal_buf: vec![0xA5u8; 4 * 1024 * 1024],
         };
         host.log_diagnostics("startup");
         Ok(host)
@@ -248,7 +255,11 @@ impl Host {
         let t1 = std::time::Instant::now();
         crate::overlay::reset_draw_stats();
         let cyc0 = thread_cycles();
+        let pf0 = process_mem_info().page_faults;
+        let alloc0 = crate::alloc_stats::snapshot();
         self.app.frame(self.window, false);
+        let alloc1 = crate::alloc_stats::snapshot();
+        let pf1 = process_mem_info().page_faults;
         let cyc1 = thread_cycles();
         let frame_dur = t1.elapsed();
         let draw = crate::overlay::take_draw_stats();
@@ -270,6 +281,10 @@ impl Host {
         self.prof.add_scalar(1, text.raster_calls as f32);
         self.prof.add_scalar(2, text.font_id_calls as f32);
         self.prof.add_scalar(3, cyc1.saturating_sub(cyc0) as f32 / 1_000_000.);
+        self.prof.add_scalar(4, pf1.wrapping_sub(pf0) as f32);
+        self.prof.add_scalar(5, alloc1.allocs.saturating_sub(alloc0.allocs) as f32);
+        self.prof.add_scalar(6, alloc1.deallocs.saturating_sub(alloc0.deallocs) as f32);
+        self.prof.add_scalar(7, alloc1.bytes.saturating_sub(alloc0.bytes) as f32 / 1024.);
         self.prof.cpu = current_processor();
         if gl.drew {
             self.prof.add(6, gl.save);
@@ -289,9 +304,15 @@ impl Host {
             self.prof.add(4, t2.elapsed());
         }
         self.frames += 1;
-        if !self.logged_dock_diag && self.any_docked() {
-            self.logged_dock_diag = true;
-            self.log_diagnostics("on_dock");
+        if self.any_docked() {
+            let since = *self.docked_since.get_or_insert_with(Instant::now);
+            if !self.logged_dock_diag {
+                self.logged_dock_diag = true;
+                self.log_diagnostics("on_dock");
+            } else if !self.logged_dock_3s_diag && since.elapsed() >= Duration::from_secs(3) {
+                self.logged_dock_3s_diag = true;
+                self.log_diagnostics("dock_3s");
+            }
         }
     }
 
@@ -300,9 +321,9 @@ impl Host {
         self.app.update(|cx| o.read(cx).any_docked())
     }
 
-    /// Log per-launch font resolution, DirectWrite fallback/cache state, glyph atlas counts, and a brief CPU speed
-    /// calibration once at startup and once when the first panel docks.
-    fn log_diagnostics(&self, tag: &str) {
+    /// Log per-launch font resolution, DirectWrite fallback/cache state, glyph atlas counts, and CPU/memory
+    /// calibrations at startup, on first dock, and once 3 s into steady-state docking.
+    fn log_diagnostics(&mut self, tag: &str) {
         let probes: [(&str, gpui::FontWeight); 9] = [
             ("Inter", gpui::FontWeight::NORMAL),
             ("Inter", gpui::FontWeight::MEDIUM),
@@ -332,6 +353,10 @@ impl Host {
         let atlas = self.app.atlas_stats();
         let text_diag = self.app.text_diagnostics();
         let (cal_ms, cal_mcycles) = cpu_calibration();
+        let mcal_a1 = mem_alloc_calibration(0x33);
+        let mcal_a2 = mem_alloc_calibration(0x55);
+        let mcal_touch = mem_touch_calibration(&mut self.cal_buf);
+        let mem = process_mem_info();
         let (cpu, prio, pclass) = thread_sched_info();
         log::info!(
             target: "panel_host",
@@ -354,6 +379,27 @@ impl Host {
             atlas.textures_dropped,
             fonts,
             text_diag,
+        );
+        log::info!(
+            target: "panel_host",
+            "diag[{tag}:mem] alloc={} frames={} cpu={} cal={:.2}ms/{:.2}Mc mcal_a1={:.2}ms/{:.2}Mc/pf={} mcal_a2={:.2}ms/{:.2}Mc/pf={} mcal_touch={:.2}ms/{:.2}Mc/pf={} pf_total={} ws={:.0}MB commit={:.0}MB",
+            crate::alloc_stats::allocator_name(),
+            self.frames,
+            cpu,
+            cal_ms,
+            cal_mcycles,
+            mcal_a1.ms,
+            mcal_a1.mcycles,
+            mcal_a1.pf,
+            mcal_a2.ms,
+            mcal_a2.mcycles,
+            mcal_a2.pf,
+            mcal_touch.ms,
+            mcal_touch.mcycles,
+            mcal_touch.pf,
+            mem.page_faults,
+            mem.working_set_mb,
+            mem.pagefile_mb,
         );
     }
 
@@ -578,8 +624,9 @@ pub struct Prof {
     /// 5 gpui_draw (frame - gl), 6 gl_save, 7 gl_pack, 8 gl_upload, 9 gl_exec, 10 gl_restore,
     /// 11 render, 12 req_layout, 13 taffy, 14 prepaint, 15 paint, 16 charts, 17 text_ms, 18 raster_ms.
     ms: [f32; 19],
-    /// Scalar EMAs: 0 text_misses, 1 raster_calls, 2 font_id_calls, 3 frame_mcycles.
-    scalars: [f32; 4],
+    /// Scalar EMAs: 0 text_misses, 1 raster_calls, 2 font_id_calls, 3 frame_mcycles,
+    /// 4 page_faults, 5 allocs, 6 deallocs, 7 alloc_kb.
+    scalars: [f32; 8],
     pub json_kb: f32,
     pub data_kb: f32,
     pub quads: usize,
@@ -626,6 +673,11 @@ impl Prof {
             "gl_restore": r(self.ms[10]),
             "gpu_finish": r(self.ms[4]),
             "mcycles": r(self.scalars[3]),
+            "pf": r1(self.scalars[4]),
+            "allocs": r1(self.scalars[5]),
+            "deallocs": r1(self.scalars[6]),
+            "alloc_kb": r1(self.scalars[7]),
+            "alloc_impl": crate::alloc_stats::allocator_name(),
             "cpu": self.cpu,
             "quads": self.quads,
             "sprites": self.sprites,
@@ -708,6 +760,113 @@ fn cpu_calibration() -> (f32, f32) {
     let ms = t0.elapsed().as_secs_f32() * 1000.;
     let mc = c1.saturating_sub(c0) as f32 / 1_000_000.;
     (ms, mc)
+}
+
+#[derive(Clone, Copy, Default)]
+struct ProcessMemInfo {
+    page_faults: u32,
+    working_set_mb: f32,
+    pagefile_mb: f32,
+}
+
+#[cfg(target_os = "windows")]
+fn process_mem_info() -> ProcessMemInfo {
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+    }
+    let mut c = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    if ok != 0 {
+        ProcessMemInfo {
+            page_faults: c.page_fault_count,
+            working_set_mb: c.working_set_size as f32 / (1024. * 1024.),
+            pagefile_mb: c.pagefile_usage as f32 / (1024. * 1024.),
+        }
+    } else {
+        ProcessMemInfo::default()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn process_mem_info() -> ProcessMemInfo {
+    ProcessMemInfo::default()
+}
+
+struct MemCal {
+    ms: f32,
+    mcycles: f32,
+    pf: u32,
+}
+
+/// Allocate, fill, and free 1 MiB in 16 x 64 KiB blocks to measure allocator + commit/page-fault cost.
+fn mem_alloc_calibration(seed: u8) -> MemCal {
+    let t0 = Instant::now();
+    let c0 = thread_cycles();
+    let pf0 = process_mem_info().page_faults;
+    let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(16);
+    let mut acc = 0u64;
+    for i in 0..16u8 {
+        let mut b = Vec::with_capacity(64 * 1024);
+        b.resize(64 * 1024, seed.wrapping_add(i));
+        for off in (0..b.len()).step_by(4096) {
+            acc = acc.wrapping_add(b[off] as u64);
+        }
+        blocks.push(std::hint::black_box(b));
+    }
+    std::hint::black_box(&blocks);
+    drop(blocks);
+    std::hint::black_box(acc);
+    let pf1 = process_mem_info().page_faults;
+    let c1 = thread_cycles();
+    MemCal {
+        ms: t0.elapsed().as_secs_f32() * 1000.,
+        mcycles: c1.saturating_sub(c0) as f32 / 1_000_000.,
+        pf: pf1.wrapping_sub(pf0),
+    }
+}
+
+/// Stride-touch a pre-allocated 4 MiB buffer (every 64 B cache line, 2 passes) with no allocations,
+/// separating pure DRAM/TLB/EPT latency from allocator/page-fault overhead.
+fn mem_touch_calibration(buf: &mut [u8]) -> MemCal {
+    let t0 = Instant::now();
+    let c0 = thread_cycles();
+    let pf0 = process_mem_info().page_faults;
+    let mut acc = 0u64;
+    for _ in 0..2 {
+        for off in (0..buf.len()).step_by(64) {
+            let v = buf[off].wrapping_add(1);
+            buf[off] = v;
+            acc = acc.wrapping_add(v as u64);
+        }
+    }
+    std::hint::black_box(acc);
+    let pf1 = process_mem_info().page_faults;
+    let c1 = thread_cycles();
+    MemCal {
+        ms: t0.elapsed().as_secs_f32() * 1000.,
+        mcycles: c1.saturating_sub(c0) as f32 / 1_000_000.,
+        pf: pf1.wrapping_sub(pf0),
+    }
 }
 
 impl Host {
