@@ -7,10 +7,9 @@ use crate::{
     protocol::{Command, UiTree},
 };
 use gpui::{
-    AnyWindowHandle, AppContext as _, Bounds, CursorStyle, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    AnyWindowHandle, AppContext as _, Bounds, CursorStyle, DevicePixels, Entity, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
     ScrollEvent, ScrollSource, Size, TouchPhase, WindowBackgroundAppearance, WindowBounds, WindowOptions,
-    
     point, px, size,
 };
 use gpui_component::{Root, Theme, ThemeMode};
@@ -253,24 +252,47 @@ impl Host {
         self.app.scenes_drawn(self.window)
     }
 
-    /// Free GPU sprite-atlas entries for any replaced/removed native images and refresh the window if images changed.
+    /// Monotonic count of GL atlas flushes (pixel uploads or texture drops); combined with `scenes_drawn()`
+    /// so offscreen targets (Vulkan) know to read back after in-place native image updates.
+    pub fn atlas_flushes(&self) -> u64 {
+        self.app.atlas_flushes()
+    }
+
+    /// Sync native image registry changes into `GlAtlas`: drops removed/resized images, stages newly created
+    /// `RenderImage`s for single-copy first upload, and applies same-size pixel replacements in place.
     /// Must run on the render thread (the thread owning gpui and the GL context).
     pub fn sync_native_images(&mut self) {
-        let (dirty, dropped) = crate::native_view::take_image_updates();
-        if !dirty && dropped.is_empty() {
+        let Some(batch) = crate::native_view::take_image_updates() else {
             return;
-        }
+        };
+        let mut needs_refresh = batch.structural_dirty;
         let w = self.window;
-        self.app.update(|cx| {
-            let _ = w.update(cx, |_, window, _| {
-                for old in dropped {
-                    let _ = window.drop_image(old);
-                }
-                if dirty {
-                    window.refresh();
-                }
+        if !batch.dropped.is_empty() {
+            self.app.update(|cx| {
+                let _ = w.update(cx, |_, window, _| {
+                    for old in batch.dropped {
+                        let _ = window.drop_image(old);
+                    }
+                });
             });
-        });
+        }
+        for img in batch.staged {
+            self.app.stage_render_image(img);
+        }
+        for (id, width, height, pixels) in batch.updates {
+            let sz = Size { width: DevicePixels(width as i32), height: DevicePixels(height as i32) };
+            let resident = self.app.update_image_pixels(id, sz, pixels);
+            if !resident {
+                needs_refresh = true;
+            }
+        }
+        if needs_refresh {
+            self.app.update(|cx| {
+                let _ = w.update(cx, |_, window, _| {
+                    window.refresh();
+                });
+            });
+        }
     }
 
     /// Pump gpui's main-thread queue and draw (or re-present) the overlay into the bound framebuffer.
@@ -384,6 +406,14 @@ impl Host {
 
     pub fn last_frame_sample(&self) -> FrameSample {
         self.last_sample
+    }
+
+    pub fn atlas_stats(&self) -> gpui_embedded::AtlasStats {
+        self.app.atlas_stats()
+    }
+
+    pub fn last_render_timings(&self) -> gpui_embedded::RenderTimings {
+        self.app.last_render_timings()
     }
 
     /// Run CPU, allocator, sequential memory, and 3x 16 MiB random pointer-chasing calibrations.
@@ -1519,5 +1549,62 @@ mod tests {
             }
         }
         assert_eq!(fired3, Some((10, WatchAction::LaterSlow10s(12.0))));
+    }
+
+    #[test]
+    fn native_image_same_size_updates_in_place_without_atlas_churn() {
+        let _guard = HEADLESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let gl = crate::headless::Headless::new(640, 480).unwrap();
+        let mut host = unsafe { Host::new(&mut |s| gl.loader.load(s), size(px(640.), px(480.)), 1.).unwrap() };
+        let key = "unit:inplace";
+        let solid = |b: u8, g: u8, r: u8, n: usize| -> Vec<u8> { [b, g, r, 255].repeat(n) };
+
+        // Double put BEFORE first paint: latest pixels (red) must win when first painted.
+        crate::native_view::put_image(key, 16, 16, &solid(0, 230, 0, 16 * 16)).unwrap();
+        crate::native_view::put_image(key, 16, 16, &solid(0, 0, 230, 16 * 16)).unwrap();
+        let tree = serde_json::json!({
+            "accent": "#5b8def",
+            "menus": [],
+            "panels": [{
+                "id": "p:img",
+                "title": "Img",
+                "w": 300.0,
+                "h": 240.0,
+                "body": [{"t": "native", "id": "s", "kind": "panel-lib.sample", "h": 140.0, "props": {"label": "t", "image": key}}]
+            }]
+        })
+        .to_string();
+        host.set_tree_json(&tree).unwrap();
+        gl.clear_game();
+        host.frame(640., 480., 1.);
+
+        let a0 = host.atlas_stats();
+        let f0 = host.atlas_flushes();
+        assert_eq!(a0.poly_textures, 1);
+
+        // Same-size replace: zero atlas allocs/removes/texture drops, +1 in_place_updates, +1 atlas_flushes.
+        crate::native_view::put_image(key, 16, 16, &solid(230, 0, 0, 16 * 16)).unwrap();
+        gl.clear_game();
+        host.frame(640., 480., 1.);
+        let a1 = host.atlas_stats();
+        let f1 = host.atlas_flushes();
+        assert_eq!(a1.in_place_updates, a0.in_place_updates + 1, "expected in-place atlas update");
+        assert_eq!(a1.allocs, a0.allocs, "same-size replace must not allocate a new atlas tile");
+        assert_eq!(a1.removes, a0.removes, "same-size replace must not remove an atlas tile");
+        assert_eq!(a1.textures_created, a0.textures_created, "same-size replace must not create a GL texture");
+        assert_eq!(a1.textures_dropped, a0.textures_dropped, "same-size replace must not drop a GL texture");
+        assert_eq!(f1, f0 + 1, "in-place upload must bump atlas_flushes for offscreen/Vulkan readback");
+
+        // Different-size replace: drops old tile and allocates a new one cleanly.
+        crate::native_view::put_image(key, 32, 32, &solid(0, 230, 0, 32 * 32)).unwrap();
+        gl.clear_game();
+        host.frame(640., 480., 1.);
+        let a2 = host.atlas_stats();
+        assert_eq!(a2.removes, a1.removes + 1);
+        assert_eq!(a2.allocs, a1.allocs + 1);
+
+        crate::native_view::remove_image(key);
+        host.frame(640., 480., 1.);
+        host.shutdown();
     }
 }

@@ -4,10 +4,10 @@ use super::{dispatcher::EmbeddedDispatcher, gl_atlas::{AtlasStats, GlAtlas}, gl_
 use gpui::{
     Action, ActivityGuard, AnyWindowHandle, App, Application, ApplicationHandle, AssetSource, BackgroundExecutor, Bounds,
     ClipboardItem, CursorStyle, DevicePixels, DisplayId, DummyKeyboardMapper, Font, FontId, FontMetrics, FontRun,
-    ForegroundExecutor, GlyphId, Hsla, Keymap, LineLayout, Menu, MenuItem, MissingGlyphSink, OperatingSystem,
+    ForegroundExecutor, GlyphId, Hsla, ImageId, Keymap, LineLayout, Menu, MenuItem, MissingGlyphSink, OperatingSystem,
     PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformInfo, PlatformInput, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, Point, RenderGlyphParams, RequestFrameOptions, Size,
-    Task, TextRenderingMode, ThermalState, WindowAppearance, WindowParams, px,
+    PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem, Point, RenderGlyphParams, RenderImage,
+    RequestFrameOptions, Size, Task, TextRenderingMode, ThermalState, WindowAppearance, WindowParams, px,
 };
 use anyhow::Result;
 use futures::channel::oneshot;
@@ -480,6 +480,22 @@ impl EmbeddedApp {
     /// Snapshot of sprite/glyph atlas counts and texture allocation/drop counters.
     pub fn atlas_stats(&self) -> AtlasStats {
         self.platform.atlas.stats()
+    }
+
+    /// Monotonic count of GL atlas flushes that uploaded pixels or freed textures.
+    pub fn atlas_flushes(&self) -> u64 {
+        self.platform.atlas.flushes()
+    }
+
+    /// Stage a `RenderImage` so its first upload reads directly from `image` without an extra pixel copy.
+    pub fn stage_render_image(&self, image: Arc<RenderImage>) {
+        self.platform.atlas.stage_render_image(image);
+    }
+
+    /// Update an image's pixels in place if already resident in the atlas at `size` (returning `true`),
+    /// or stage them for its first paint (returning `false`).
+    pub fn update_image_pixels(&self, image_id: ImageId, size: Size<DevicePixels>, pixels: Vec<u8>) -> bool {
+        self.platform.atlas.update_image_pixels(image_id, size, pixels)
     }
 
     /// Platform text-system diagnostics (DirectWrite resolved fonts, caches and fallbacks on Windows).

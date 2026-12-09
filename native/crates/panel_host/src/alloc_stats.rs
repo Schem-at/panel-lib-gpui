@@ -1,4 +1,4 @@
-//! Counting global allocator wrapper and optional mimalloc backend for diagnosing per-frame allocation cost.
+//! Counting global allocator wrapper for diagnosing per-frame allocation cost.
 //!
 //! Uses only relaxed global atomics (never `thread_local!`) so it is safe to call from any thread and during
 //! early/late process initialization without risking allocator re-entrancy.
@@ -41,13 +41,9 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
     }
 }
 
-#[cfg(feature = "mimalloc")]
-#[global_allocator]
-static GLOBAL: CountingAlloc<mimalloc::MiMalloc> = CountingAlloc(mimalloc::MiMalloc);
-
 // Default stock host (`jni-onload`) wraps the system allocator for counting. Extended hosts turn `jni-onload`
-// off so they can provide their own `#[global_allocator]` (or opt in by enabling `mimalloc`).
-#[cfg(all(feature = "jni-onload", not(feature = "mimalloc")))]
+// off so they can provide their own `#[global_allocator]`.
+#[cfg(feature = "jni-onload")]
 #[global_allocator]
 static GLOBAL: CountingAlloc<std::alloc::System> = CountingAlloc(std::alloc::System);
 
@@ -68,15 +64,11 @@ pub fn snapshot() -> AllocSnapshot {
 }
 
 pub const fn allocator_name() -> &'static str {
-    #[cfg(feature = "mimalloc")]
-    {
-        "mimalloc"
-    }
-    #[cfg(all(feature = "jni-onload", not(feature = "mimalloc")))]
+    #[cfg(feature = "jni-onload")]
     {
         "system"
     }
-    #[cfg(all(not(feature = "jni-onload"), not(feature = "mimalloc")))]
+    #[cfg(not(feature = "jni-onload"))]
     {
         "external"
     }

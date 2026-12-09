@@ -137,9 +137,9 @@ thread_local! {
     static OFFSCREEN: RefCell<Option<Offscreen>> = const { RefCell::new(None) };
 }
 
-fn scenes_drawn() -> Option<u64> {
+fn present_gen() -> Option<(u64, u64)> {
     STATE.with(|s| match &*s.borrow() {
-        State::Ready(host) => Some(host.scenes_drawn()),
+        State::Ready(host) => Some((host.scenes_drawn(), host.atlas_flushes())),
         _ => None,
     })
 }
@@ -184,12 +184,12 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_frameOffscre
                 log::error!(target: "panel_host", "{e:#}");
                 return 0;
             }
-            let before = scenes_drawn();
+            let before = present_gen();
             if !frame(w, h, scale) {
                 target.unbind();
                 return 0;
             }
-            if force == JNI_FALSE && before.is_some() && before == scenes_drawn() {
+            if force == JNI_FALSE && before.is_some() && before == present_gen() {
                 target.unbind();
                 return 2;
             }

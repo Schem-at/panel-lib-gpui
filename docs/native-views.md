@@ -60,10 +60,12 @@ api.putNativeImage("block:stone", 32, 32, buf)
 api.removeNativeImage("block:stone")
 ```
 
-- A direct `ByteBuffer` at position 0 crosses JNI with a single pixel copy into gpui's `RenderImage`; heap buffers or
-  non-zero-position slices are copied into a temporary direct buffer first. Dimensions must be in `1..4096`.
-- Safe to call during `init` (before the first frame) or during gameplay; replacing or removing a key frees its old
-  GPU sprite-atlas tile and refreshes the overlay window on Minecraft's render thread.
+- A direct `ByteBuffer` at position 0 crosses JNI with a single pixel copy (no second copy inside the GL sprite atlas);
+  heap buffers or non-zero-position slices are copied into a temporary direct buffer first. Dimensions must be in `1..4096`.
+- Safe to call during `init` (before the first frame) or during gameplay. Replacing an existing key with the **same
+  dimensions** reuses its `RenderImage` (`ImageId`) and updates its existing GPU sprite-atlas tile in place via
+  `glTexSubImage2D` (zero atlas churn and no layout/paint rebuild); resizing or removing a key frees its old GPU
+  sprite-atlas tile and refreshes the overlay window on Minecraft's render thread.
 - In Rust, views look up images with `panel_host::native_view::image("block:stone") -> Option<Arc<RenderImage>>` and
   paint them directly via `gpui::img(arc)` or `window.paint_image(...)`. `native_view::image_generation(key)` (and
   global `images_generation()`) lets views skip work when an image has not changed.

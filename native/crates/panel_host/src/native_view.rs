@@ -13,9 +13,9 @@
 use crate::model::Events;
 use crate::protocol::UiEvent;
 use gpui::{
-    AnyView, App, AppContext as _, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Window, div,
-    img, prelude::FluentBuilder as _, px,
+    AnyView, App, AppContext as _, Context, FocusHandle, Focusable, ImageId, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
+    Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use serde_json::{Value, json};
@@ -123,11 +123,29 @@ pub(crate) fn new_ctx(id: &str, kind: &str, events: Events) -> ViewCtx {
 /// Maximum image width or height accepted by [put_image].
 pub const MAX_IMAGE_DIM: u32 = 4096;
 
+struct ImageEntry {
+    image: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+    generation: u64,
+}
+
 #[derive(Default)]
 struct ImageRegistry {
-    entries: HashMap<String, (Arc<RenderImage>, u64)>,
-    /// Replaced or removed images whose GPU sprite-atlas entries must be freed on the render thread.
+    entries: HashMap<String, ImageEntry>,
+    /// Newly created images to stage in `GlAtlas` so first upload reads directly from `RenderImage` (zero extra copy).
+    staged: Vec<Arc<RenderImage>>,
+    /// Same-size pixel replacements keyed by existing `ImageId` (coalesced per `ImageId` before render-thread sync).
+    updates: HashMap<ImageId, (u32, u32, Vec<u8>)>,
+    /// Replaced (different-size) or removed images whose GPU sprite-atlas entries must be freed on the render thread.
     dropped: Vec<Arc<RenderImage>>,
+}
+
+pub(crate) struct ImageSyncBatch {
+    pub(crate) structural_dirty: bool,
+    pub(crate) dropped: Vec<Arc<RenderImage>>,
+    pub(crate) staged: Vec<Arc<RenderImage>>,
+    pub(crate) updates: Vec<(ImageId, u32, u32, Vec<u8>)>,
 }
 
 static IMAGES: LazyLock<Mutex<ImageRegistry>> = LazyLock::new(|| Mutex::new(ImageRegistry::default()));
@@ -138,8 +156,10 @@ static IMAGES_DIRTY: AtomicBool = AtomicBool::new(false);
 ///
 /// `bgra` must contain at least `width * height * 4` bytes of straight (non-premultiplied) BGRA8 pixels,
 /// row-major top-down (matching what gpui's `RenderImage` and polychrome sprite shader expect).
-/// Copies the pixels once and builds a `RenderImage` immediately; any previous image under `key` is queued
-/// so the host frees its GPU sprite-atlas entry on the render thread. Returns the new per-key generation.
+/// Copies the pixels once: when `key` already exists with matching `(width, height)`, keeps the same
+/// `Arc<RenderImage>` (`ImageId`) and queues an in-place GPU atlas tile update (zero atlas churn); when new
+/// or resized, builds a `RenderImage` and stages it so first-time upload skips a second CPU copy.
+/// Returns the new per-key generation.
 pub fn put_image(key: impl Into<String>, width: u32, height: u32, bgra: &[u8]) -> Result<u64, &'static str> {
     if width == 0 || height == 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
         return Err("image dimensions must be in 1..=4096");
@@ -149,15 +169,32 @@ pub fn put_image(key: impl Into<String>, width: u32, height: u32, bgra: &[u8]) -
         return Err("buffer shorter than width * height * 4 bytes");
     }
     let pixels = bgra[..needed].to_vec();
-    let buf = image::RgbaImage::from_raw(width, height, pixels).ok_or("failed to build image buffer")?;
-    let render_img = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
 
     let key = key.into();
     let mut reg = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
-    let next_gen = reg.entries.get(&key).map_or(1, |(_, g)| g.saturating_add(1));
-    if let Some((old, _)) = reg.entries.insert(key, (render_img, next_gen)) {
-        reg.dropped.push(old);
+    if let Some(entry) = reg.entries.get_mut(&key)
+        && entry.width == width
+        && entry.height == height
+    {
+        entry.generation = entry.generation.saturating_add(1);
+        let next_gen = entry.generation;
+        let id = entry.image.id;
+        reg.updates.insert(id, (width, height, pixels));
+        IMAGES_GEN.fetch_add(1, Ordering::Release);
+        IMAGES_DIRTY.store(true, Ordering::Release);
+        return Ok(next_gen);
     }
+
+    let buf = image::RgbaImage::from_raw(width, height, pixels).ok_or("failed to build image buffer")?;
+    let render_img = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
+    let next_gen = reg.entries.get(&key).map_or(1, |e| e.generation.saturating_add(1));
+    if let Some(old) = reg.entries.insert(key, ImageEntry { image: Arc::clone(&render_img), width, height, generation: next_gen }) {
+        let old_id = old.image.id;
+        reg.staged.retain(|i| i.id != old_id);
+        reg.updates.remove(&old_id);
+        reg.dropped.push(old.image);
+    }
+    reg.staged.push(render_img);
     IMAGES_GEN.fetch_add(1, Ordering::Release);
     IMAGES_DIRTY.store(true, Ordering::Release);
     Ok(next_gen)
@@ -167,8 +204,11 @@ pub fn put_image(key: impl Into<String>, width: u32, height: u32, bgra: &[u8]) -
 /// Returns `true` if an image was removed.
 pub fn remove_image(key: &str) -> bool {
     let mut reg = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((old, _)) = reg.entries.remove(key) else { return false };
-    reg.dropped.push(old);
+    let Some(old) = reg.entries.remove(key) else { return false };
+    let old_id = old.image.id;
+    reg.staged.retain(|i| i.id != old_id);
+    reg.updates.remove(&old_id);
+    reg.dropped.push(old.image);
     IMAGES_GEN.fetch_add(1, Ordering::Release);
     IMAGES_DIRTY.store(true, Ordering::Release);
     true
@@ -177,13 +217,13 @@ pub fn remove_image(key: &str) -> bool {
 /// Returns the image currently registered under `key`, if any. Cheap `Arc` clone; paint directly with
 /// `gpui::img(image)` or `window.paint_image(...)` without per-frame pixel copies.
 pub fn image(key: &str) -> Option<Arc<RenderImage>> {
-    IMAGES.lock().unwrap_or_else(|e| e.into_inner()).entries.get(key).map(|(img, _)| Arc::clone(img))
+    IMAGES.lock().unwrap_or_else(|e| e.into_inner()).entries.get(key).map(|e| Arc::clone(&e.image))
 }
 
 /// Per-key generation counter (increments on each [put_image] for `key`; `None` if absent).
 /// Views can compare this against a cached value to skip work when their images have not changed.
 pub fn image_generation(key: &str) -> Option<u64> {
-    IMAGES.lock().unwrap_or_else(|e| e.into_inner()).entries.get(key).map(|(_, g)| *g)
+    IMAGES.lock().unwrap_or_else(|e| e.into_inner()).entries.get(key).map(|e| e.generation)
 }
 
 /// Global generation counter incremented on every [put_image] or [remove_image].
@@ -191,14 +231,21 @@ pub fn images_generation() -> u64 {
     IMAGES_GEN.load(Ordering::Acquire)
 }
 
-/// Called on the render thread by `Host`: drains any replaced/removed images to drop from the GPU atlas
-/// and reports whether any image changed since the last sync (so the host refreshes its window).
-pub(crate) fn take_image_updates() -> (bool, Vec<Arc<RenderImage>>) {
+/// Called on the render thread by `Host`: drains dropped images, newly staged images, and same-size
+/// in-place pixel updates since the last sync.
+pub(crate) fn take_image_updates() -> Option<ImageSyncBatch> {
     if !IMAGES_DIRTY.swap(false, Ordering::AcqRel) {
-        return (false, Vec::new());
+        return None;
     }
     let mut reg = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
-    (true, std::mem::take(&mut reg.dropped))
+    let dropped = std::mem::take(&mut reg.dropped);
+    let staged = std::mem::take(&mut reg.staged);
+    let updates: Vec<_> = reg.updates.drain().map(|(id, (w, h, px))| (id, w, h, px)).collect();
+    let structural_dirty = !dropped.is_empty() || !staged.is_empty();
+    if !structural_dirty && updates.is_empty() {
+        return None;
+    }
+    Some(ImageSyncBatch { structural_dirty, dropped, staged, updates })
 }
 
 // ---- "panel-lib.sample": the slot's test view. Click focuses it; Up/Down change the count (emits "count");
@@ -347,29 +394,51 @@ mod tests {
         assert_eq!(image_generation(k), Some(1));
         assert!(images_generation() > g0);
         let img1 = image(k).expect("image present after put");
-        let (dirty, dropped) = take_image_updates();
-        assert!(dirty);
-        assert!(dropped.is_empty());
+        let batch1 = take_image_updates().expect("expected sync batch after first put");
+        assert!(batch1.structural_dirty);
+        assert!(batch1.dropped.is_empty());
+        assert_eq!(batch1.staged.len(), 1);
+        assert_eq!(batch1.staged[0].id, img1.id);
+        assert!(batch1.updates.is_empty());
 
-        // Replace queues the old RenderImage for GPU atlas eviction and increments per-key gen.
+        // Same-size replace preserves ImageId, drops nothing, and coalesces in-place pixel updates.
         let bgra_b = vec![0u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
+        let bgra_c = vec![255u8, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
         let kg2 = put_image(k, 2, 2, &bgra_b).unwrap();
+        let kg3 = put_image(k, 2, 2, &bgra_c).unwrap();
         assert_eq!(kg2, 2);
-        let img2 = image(k).expect("image present after replace");
-        assert_ne!(img1.id, img2.id);
-        let (dirty, dropped) = take_image_updates();
-        assert!(dirty);
-        assert_eq!(dropped.len(), 1);
-        assert_eq!(dropped[0].id, img1.id);
+        assert_eq!(kg3, 3);
+        let img2 = image(k).expect("image present after same-size replace");
+        assert_eq!(img1.id, img2.id, "same-size replace must reuse ImageId");
+        let batch2 = take_image_updates().expect("expected sync batch after same-size replace");
+        assert!(!batch2.structural_dirty);
+        assert!(batch2.dropped.is_empty());
+        assert!(batch2.staged.is_empty());
+        assert_eq!(batch2.updates.len(), 1, "multiple same-size replaces before sync coalesce");
+        assert_eq!(batch2.updates[0].0, img1.id);
+        assert_eq!(batch2.updates[0].3, bgra_c);
 
-        // Remove drops the remaining image and marks dirty.
+        // Different-size replace allocates a new ImageId, drops the old one, and stages the new one.
+        let bgra_big = vec![10u8; 4 * 4 * 4];
+        let kg4 = put_image(k, 4, 4, &bgra_big).unwrap();
+        assert_eq!(kg4, 4);
+        let img3 = image(k).expect("image present after resize replace");
+        assert_ne!(img1.id, img3.id);
+        let batch3 = take_image_updates().expect("expected sync batch after resize replace");
+        assert!(batch3.structural_dirty);
+        assert_eq!(batch3.dropped.len(), 1);
+        assert_eq!(batch3.dropped[0].id, img1.id);
+        assert_eq!(batch3.staged.len(), 1);
+        assert_eq!(batch3.staged[0].id, img3.id);
+
+        // Remove drops the remaining image and marks structural dirty.
         assert!(remove_image(k));
         assert!(!remove_image(k));
         assert!(image(k).is_none());
         assert!(image_generation(k).is_none());
-        let (dirty, dropped) = take_image_updates();
-        assert!(dirty);
-        assert_eq!(dropped.len(), 1);
-        assert_eq!(dropped[0].id, img2.id);
+        let batch4 = take_image_updates().expect("expected sync batch after remove");
+        assert!(batch4.structural_dirty);
+        assert_eq!(batch4.dropped.len(), 1);
+        assert_eq!(batch4.dropped[0].id, img3.id);
     }
 }

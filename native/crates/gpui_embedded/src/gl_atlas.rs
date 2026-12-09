@@ -2,8 +2,8 @@
 //! uploads are queued and flushed by the renderer right before drawing, on the thread that owns the GL context.
 
 use gpui::{
-    AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point,
-    Size, TileId,
+    AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, DevicePixels, ImageId, PlatformAtlas, Point,
+    RenderImage, RenderImageParams, Size, TileId,
 };
 use anyhow::{Context as _, Result};
 use collections::FxHashMap;
@@ -11,6 +11,7 @@ use etagere::BucketedAtlasAllocator;
 use glow::HasContext as _;
 use parking_lot::Mutex;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 const DEFAULT_ATLAS_SIZE: i32 = 1024;
 const MAX_ATLAS_SIZE: i32 = 8192;
@@ -25,6 +26,22 @@ pub struct AtlasStats {
     pub removes: u64,
     pub textures_created: u64,
     pub textures_dropped: u64,
+    pub in_place_updates: u64,
+}
+
+enum PendingPixels {
+    Owned(Vec<u8>),
+    /// Borrows directly from a `RenderImage` on first upload, eliminating a redundant CPU pixel copy.
+    RenderImage { image: Arc<RenderImage>, frame_index: usize },
+}
+
+impl PendingPixels {
+    fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Owned(v) => Some(v.as_slice()),
+            Self::RenderImage { image, frame_index } => image.as_bytes(*frame_index),
+        }
+    }
 }
 
 pub(crate) struct GlAtlas(Mutex<GlAtlasState>);
@@ -34,12 +51,18 @@ struct GlAtlasState {
     monochrome: Vec<Option<GlAtlasTexture>>,
     polychrome: Vec<Option<GlAtlasTexture>>,
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
+    /// Pre-staged native images (frame 0) waiting for their first paint: avoids `bytes.into_owned()`
+    /// on first upload and preserves same-size pixel replacements made before first paint.
+    staged_images: FxHashMap<ImageId, (Size<DevicePixels>, PendingPixels)>,
     /// Textures to delete on the GL thread.
     garbage: Vec<glow::Texture>,
     allocs: u64,
     removes: u64,
     textures_created: u64,
     textures_dropped: u64,
+    in_place_updates: u64,
+    /// Monotonic count incremented whenever `flush` uploads pixels or deletes textures.
+    flushes: u64,
 }
 
 struct GlAtlasTexture {
@@ -47,7 +70,7 @@ struct GlAtlasTexture {
     allocator: BucketedAtlasAllocator,
     size: Size<DevicePixels>,
     gl_texture: Option<glow::Texture>,
-    pending: Vec<(Bounds<DevicePixels>, Vec<u8>)>,
+    pending: Vec<(Bounds<DevicePixels>, PendingPixels)>,
     live_keys: u32,
 }
 
@@ -66,20 +89,63 @@ impl GlAtlas {
             removes: state.removes,
             textures_created: state.textures_created,
             textures_dropped: state.textures_dropped,
+            in_place_updates: state.in_place_updates,
         }
+    }
+
+    pub(crate) fn flushes(&self) -> u64 {
+        self.0.lock().flushes
+    }
+
+    /// Stage a `RenderImage` so its first `get_or_insert_with` upload reads directly from `image`
+    /// without an intermediate `Vec<u8>` copy.
+    pub(crate) fn stage_render_image(&self, image: Arc<RenderImage>) {
+        let size = image.size(0);
+        let id = image.id;
+        self.0.lock().staged_images.insert(id, (size, PendingPixels::RenderImage { image, frame_index: 0 }));
+    }
+
+    /// Update an image's pixels in place when it is already resident in the atlas with the same dimensions
+    /// (zero etagere alloc/dealloc and zero GL texture churn), or stage the latest pixels if not yet painted.
+    /// Returns `true` if updated in place on an already-resident tile, `false` if staged for first paint.
+    pub(crate) fn update_image_pixels(&self, image_id: ImageId, size: Size<DevicePixels>, pixels: Vec<u8>) -> bool {
+        let mut state = self.0.lock();
+        let key = AtlasKey::Image(RenderImageParams { image_id, frame_index: 0 });
+        if let Some(tile) = state.tiles_by_key.get(&key).cloned()
+            && tile.bounds.size == size
+        {
+            let id = tile.texture_id;
+            if let Some(Some(texture)) = state.list(id.kind).get_mut(id.index as usize) {
+                if let Some((_, existing)) = texture.pending.iter_mut().find(|(b, _)| *b == tile.bounds) {
+                    *existing = PendingPixels::Owned(pixels);
+                } else {
+                    texture.pending.push((tile.bounds, PendingPixels::Owned(pixels)));
+                }
+                state.in_place_updates += 1;
+                return true;
+            }
+        }
+        state.staged_images.insert(image_id, (size, PendingPixels::Owned(pixels)));
+        false
     }
 
     /// Create missing GL textures and upload queued tiles. Must run with the GL context current.
     pub(crate) unsafe fn flush(&self, gl: &glow::Context) {
         let mut state = self.0.lock();
+        let mut did_work = !state.garbage.is_empty();
         for texture in state.garbage.drain(..) {
             unsafe { gl.delete_texture(texture) };
         }
         let GlAtlasState { monochrome, polychrome, .. } = &mut *state;
         for list in [monochrome, polychrome] {
             for texture in list.iter_mut().flatten() {
-                unsafe { texture.flush(gl) };
+                if unsafe { texture.flush(gl) } {
+                    did_work = true;
+                }
             }
+        }
+        if did_work {
+            state.flushes += 1;
         }
     }
 
@@ -106,6 +172,7 @@ impl GlAtlas {
             }
         }
         state.tiles_by_key.clear();
+        state.staged_images.clear();
         for t in all {
             unsafe { gl.delete_texture(t) };
         }
@@ -182,12 +249,13 @@ impl GlAtlasTexture {
         }
     }
 
-    unsafe fn flush(&mut self, gl: &glow::Context) {
+    unsafe fn flush(&mut self, gl: &glow::Context) -> bool {
         unsafe {
+            let mut uploaded = false;
             let texture = match self.gl_texture {
                 Some(t) => {
                     if self.pending.is_empty() {
-                        return;
+                        return false;
                     }
                     gl.bind_texture(glow::TEXTURE_2D, Some(t));
                     t
@@ -216,6 +284,7 @@ impl GlAtlasTexture {
                         glow::PixelUnpackData::Slice(None),
                     );
                     self.gl_texture = Some(t);
+                    uploaded = true;
                     t
                 }
             };
@@ -225,9 +294,12 @@ impl GlAtlasTexture {
                 AtlasTextureKind::Polychrome | AtlasTextureKind::Subpixel => glow::BGRA,
             };
             let bpp = self.bytes_per_pixel();
-            for (bounds, bytes) in self.pending.drain(..) {
+            for (bounds, pixels) in self.pending.drain(..) {
                 let w = bounds.size.width.0;
                 let h = bounds.size.height.0;
+                let Some(bytes) = pixels.as_bytes() else {
+                    continue;
+                };
                 if w <= 0 || h <= 0 || bytes.len() < (w * h) as usize * bpp {
                     continue;
                 }
@@ -240,9 +312,11 @@ impl GlAtlasTexture {
                     h,
                     format,
                     glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(&bytes)),
+                    glow::PixelUnpackData::Slice(Some(bytes)),
                 );
+                uploaded = true;
             }
+            uploaded
         }
     }
 
@@ -272,15 +346,23 @@ impl PlatformAtlas for GlAtlas {
         if let Some(tile) = lock.tiles_by_key.get(&key) {
             return Ok(Some(tile.clone()));
         }
-        let Some((size, bytes)) = build()? else {
-            return Ok(None);
+        let (size, pixels) = if let AtlasKey::Image(params) = &key
+            && params.frame_index == 0
+            && let Some(staged) = lock.staged_images.remove(&params.image_id)
+        {
+            staged
+        } else {
+            let Some((size, bytes)) = build()? else {
+                return Ok(None);
+            };
+            (size, PendingPixels::Owned(bytes.into_owned()))
         };
         let tile = lock
             .allocate(size, key.texture_kind())
             .context("failed to allocate atlas tile")?;
         let list = lock.list(tile.texture_id.kind);
         let texture = list[tile.texture_id.index as usize].as_mut().unwrap();
-        texture.pending.push((tile.bounds, bytes.into_owned()));
+        texture.pending.push((tile.bounds, pixels));
         lock.tiles_by_key.insert(key.clone(), tile.clone());
         lock.allocs += 1;
         Ok(Some(tile))
@@ -288,6 +370,9 @@ impl PlatformAtlas for GlAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         let mut lock = self.0.lock();
+        if let AtlasKey::Image(params) = key {
+            lock.staged_images.remove(&params.image_id);
+        }
         let Some(tile) = lock.tiles_by_key.remove(key) else {
             return;
         };
@@ -299,6 +384,7 @@ impl PlatformAtlas for GlAtlas {
         };
         let mut drop_texture = None;
         if let Some(texture) = slot.as_mut() {
+            texture.pending.retain(|(b, _)| *b != tile.bounds);
             texture.allocator.deallocate(etagere::AllocId::from(tile.tile_id));
             texture.live_keys = texture.live_keys.saturating_sub(1);
             if texture.live_keys == 0 {
