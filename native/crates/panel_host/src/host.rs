@@ -67,8 +67,8 @@ pub struct Host {
     logged_dock_diag: bool,
     docked_since: Option<Instant>,
     logged_dock_3s_diag: bool,
-    /// Last slow-memory verdict logged via the plain `[panel-lib] memory latency:` line (None before first dock).
-    last_mem_slow: Option<bool>,
+    /// Per-frame durations (ms) collected during the first 3 s of docking for the median verdict at `dock_3s`.
+    dock_frame_samples: Vec<f32>,
     /// Pre-allocated 4 MiB scratch buffer touched sequentially by `mcal_touch` (no malloc).
     cal_buf: Vec<u8>,
     /// Pre-allocated 16 MiB random single-cycle buffer (262,144 cache lines / 4,096 pages) for `mcal_chase`.
@@ -209,7 +209,7 @@ impl Host {
             logged_dock_diag: false,
             docked_since: None,
             logged_dock_3s_diag: false,
-            last_mem_slow: None,
+            dock_frame_samples: Vec::new(),
             cal_buf: vec![0xA5u8; 4 * 1024 * 1024],
             chase_buf: make_chase_buf(),
             chase_cursor: 0,
@@ -363,6 +363,9 @@ impl Host {
         self.frames += 1;
         if self.any_docked() {
             let since = *self.docked_since.get_or_insert_with(Instant::now);
+            if !self.logged_dock_3s_diag {
+                self.dock_frame_samples.push(self.last_sample.frame_ms);
+            }
             if !self.logged_dock_diag {
                 self.logged_dock_diag = true;
                 self.log_diagnostics("on_dock");
@@ -370,6 +373,9 @@ impl Host {
                 self.logged_dock_3s_diag = true;
                 self.log_diagnostics("dock_3s");
             }
+        } else if !self.logged_dock_3s_diag && self.docked_since.is_some() {
+            self.docked_since = None;
+            self.dock_frame_samples.clear();
         }
     }
 
@@ -488,12 +494,14 @@ impl Host {
         );
         let (mem_line, chase) = self.run_mem_diag(tag);
         log::info!(target: "panel_host", "{mem_line}");
-        if tag == "on_dock" || tag == "dock_3s" {
-            let slow = is_slow_memory(chase.min_ns);
-            if tag == "on_dock" || self.last_mem_slow != Some(slow) {
-                self.last_mem_slow = Some(slow);
-                log::info!(target: "panel_host", "{}", format_memory_latency_verdict(chase));
-            }
+        if tag == "dock_3s" {
+            let mut samples = std::mem::take(&mut self.dock_frame_samples);
+            let median_ms = median_f32(&mut samples);
+            log::info!(
+                target: "panel_host",
+                "{}",
+                format_dock_perf_verdict(median_ms, "over 3 s", chase)
+            );
         }
     }
 
@@ -1055,28 +1063,65 @@ fn make_chase_buf() -> Vec<u32> {
 /// Random pointer-chase hop count across the 16 MiB buffer (used for ns/access calculation).
 pub const CHASE_HOPS: u32 = 32_768;
 
-/// Conservative threshold (ns per random 16 MiB access) above which memory latency is flagged as slow.
-/// Typical native DRAM / fast VM sits at ~60–150 ns (MacBook M2 Max ~105 ns, fast Windows VM ~131 ns);
-/// VM 4 KB nested page-walk slow mode measures ~260–1,500+ ns.
-pub const SLOW_MEMORY_NS_THRESHOLD: f32 = 250.0;
+/// Median docked render-thread frame time (ms) above which docked frames are flagged as slow.
+pub const SLOW_FRAME_MS_THRESHOLD: f32 = 6.0;
 
-pub fn is_slow_memory(chase_ns: f32) -> bool {
-    chase_ns >= SLOW_MEMORY_NS_THRESHOLD
+/// Minimum 16 MiB random-access latency (ns) used alongside slow frames to identify slow-memory environments.
+/// Normal native/fast VM sits around 80–150 ns; VM slow mode in game can sit as low as 190–220 ns.
+pub const SLOW_MEMORY_NS_THRESHOLD: f32 = 170.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PerfVerdict {
+    Normal,
+    SlowMemory,
+    SlowFrames,
 }
 
-/// Plain, player-readable memory-latency status line derived from 3 `mcal_chase` runs (verdict uses `min_ns`).
-pub fn format_memory_latency_verdict(chase: ChaseSummary) -> String {
-    if is_slow_memory(chase.min_ns) {
-        format!(
-            "[panel-lib] memory latency: {:.0} ns min / {:.0} ns median per random access - SLOW MEMORY MODE: this machine/VM is serving memory several times slower than normal, so docked panels will render slowly (about 5x). This is an environment issue (often a virtual machine), not a panel-lib bug.",
-            chase.min_ns, chase.median_ns
-        )
-    } else {
-        format!(
-            "[panel-lib] memory latency: {:.0} ns min / {:.0} ns median per random access (normal)",
-            chase.min_ns, chase.median_ns
-        )
+impl PerfVerdict {
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::SlowMemory => "SLOW_MEMORY",
+            Self::SlowFrames => "SLOW_FRAMES",
+        }
     }
+}
+
+pub fn classify_dock_perf(frame_median_ms: f32, chase: ChaseSummary) -> PerfVerdict {
+    if frame_median_ms < SLOW_FRAME_MS_THRESHOLD {
+        PerfVerdict::Normal
+    } else if chase.min_ns >= SLOW_MEMORY_NS_THRESHOLD {
+        PerfVerdict::SlowMemory
+    } else {
+        PerfVerdict::SlowFrames
+    }
+}
+
+/// Plain, player-readable docked frame-time + memory-latency verdict line.
+pub fn format_dock_perf_verdict(frame_median_ms: f32, window_desc: &str, chase: ChaseSummary) -> String {
+    match classify_dock_perf(frame_median_ms, chase) {
+        PerfVerdict::Normal => format!(
+            "[panel-lib] docked frame {frame_median_ms:.1} ms median {window_desc} (normal); memory latency {:.0} ns min / {:.0} ns median",
+            chase.min_ns, chase.median_ns
+        ),
+        PerfVerdict::SlowMemory => format!(
+            "[panel-lib] docked frame {frame_median_ms:.1} ms median {window_desc} (SLOW); memory latency {:.0} ns min / {:.0} ns median (high, normal is about 100-150): SLOW MEMORY MODE - this machine/VM is serving memory slower than normal, which makes docked panels render slowly. This is an environment issue (often a virtual machine), not a panel-lib bug.",
+            chase.min_ns, chase.median_ns
+        ),
+        PerfVerdict::SlowFrames => format!(
+            "[panel-lib] docked frame {frame_median_ms:.1} ms median {window_desc} (SLOW); memory latency {:.0} ns min / {:.0} ns median (normal): SLOW FRAMES, memory normal - please report this log to the mod author.",
+            chase.min_ns, chase.median_ns
+        ),
+    }
+}
+
+fn median_f32(vals: &mut [f32]) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let mid = vals.len() / 2;
+    if vals.len() % 2 == 1 { vals[mid] } else { (vals[mid - 1] + vals[mid]) * 0.5 }
 }
 
 /// Run `mem_chase_calibration` 3 times across disjoint segments of the 16 MiB cycle (advancing `cursor`) and
@@ -1193,17 +1238,29 @@ mod tests {
     }
 
     #[test]
-    fn memory_latency_verdict_threshold_and_text() {
-        assert!(!is_slow_memory(105.0));
-        assert!(!is_slow_memory(150.0));
-        assert!(is_slow_memory(250.0));
-        assert!(is_slow_memory(410.0));
-        // A transient spike only in the median (min still normal) must NOT trigger SLOW MEMORY MODE.
-        let ok = format_memory_latency_verdict(ChaseSummary { min_ns: 95.0, median_ns: 319.0 });
-        assert_eq!(ok, "[panel-lib] memory latency: 95 ns min / 319 ns median per random access (normal)");
-        let slow = format_memory_latency_verdict(ChaseSummary { min_ns: 410.0, median_ns: 435.0 });
-        assert!(slow.starts_with(
-            "[panel-lib] memory latency: 410 ns min / 435 ns median per random access - SLOW MEMORY MODE:"
-        ));
+    fn dock_perf_verdict_classification_and_text() {
+        // Fast frames stay normal regardless of a transient memory reading.
+        let fast = ChaseSummary { min_ns: 125.0, median_ns: 132.0 };
+        assert_eq!(classify_dock_perf(2.55, fast), PerfVerdict::Normal);
+        assert_eq!(classify_dock_perf(5.9, ChaseSummary { min_ns: 210.0, median_ns: 230.0 }), PerfVerdict::Normal);
+        let ok = format_dock_perf_verdict(2.55, "over 3 s", fast);
+        assert_eq!(
+            ok,
+            "[panel-lib] docked frame 2.5 ms median over 3 s (normal); memory latency 125 ns min / 132 ns median"
+        );
+
+        // Slow frames + elevated memory (>= 170 ns, incl. 190-220 ns in-game VM slow mode) -> SLOW MEMORY MODE.
+        let vm_slow = ChaseSummary { min_ns: 192.0, median_ns: 205.0 };
+        assert_eq!(classify_dock_perf(14.79, vm_slow), PerfVerdict::SlowMemory);
+        let slow_mem = format_dock_perf_verdict(14.79, "over 3 s", vm_slow);
+        assert!(slow_mem.contains("docked frame 14.8 ms median over 3 s (SLOW)"));
+        assert!(slow_mem.contains("memory latency 192 ns min / 205 ns median (high, normal is about 100-150): SLOW MEMORY MODE"));
+
+        // Slow frames + normal memory (< 170 ns) -> report to mod author.
+        let norm_mem = ChaseSummary { min_ns: 120.0, median_ns: 135.0 };
+        assert_eq!(classify_dock_perf(11.4, norm_mem), PerfVerdict::SlowFrames);
+        let slow_fr = format_dock_perf_verdict(11.4, "over 3 s", norm_mem);
+        assert!(slow_fr.contains("docked frame 11.4 ms median over 3 s (SLOW)"));
+        assert!(slow_fr.contains("SLOW FRAMES, memory normal - please report this log to the mod author."));
     }
 }

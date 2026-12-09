@@ -16,7 +16,7 @@ fn main() -> anyhow::Result<()> {
     use gpui::{px, size};
     use panel_host::{
         headless::Headless,
-        host::{Host, format_memory_latency_verdict, is_slow_memory},
+        host::{Host, classify_dock_perf, format_dock_perf_verdict},
     };
     use std::time::Instant;
 
@@ -125,13 +125,13 @@ fn main() -> anyhow::Result<()> {
     let akb50 = percentile(&mut alloc_kb, 0.50);
     let pf_mean = pf_sum as f32 / frames.max(1) as f32;
     let gl_err = gl.gl_error();
-    let mem_verdict = if is_slow_memory(chase.min_ns) { "SLOW" } else { "normal" };
+    let verdict = classify_dock_perf(f50, chase);
 
     println!(
-        "BENCH frames={frames} wall={wall_s:.2}s vp={w:.0}x{h:.0}@{scale} tree_kb={tree_kb:.2} frame_p50={f50:.2} frame_p90={f90:.2} frame_p99={f99:.2} gpui_draw_p50={g50:.2} gpui_draw_p90={g90:.2} gl_p50={gl50:.2} parse_p50={p50:.2} mcycles_p50={mc50:.2} mcycles_p90={mc90:.2} allocs_p50={al50:.0} alloc_kb_p50={akb50:.1} pf_mean={pf_mean:.2} chase_min_ns={:.0} chase_med_ns={:.0} mem={mem_verdict} quads={} sprites={} paths={} path_tiles={} data_kb={:.1} gl_err=0x{gl_err:x}",
-        chase.min_ns, chase.median_ns, last.quads, last.sprites, last.paths, last.path_tiles, last.data_kb
+        "BENCH frames={frames} wall={wall_s:.2}s vp={w:.0}x{h:.0}@{scale} tree_kb={tree_kb:.2} frame_p50={f50:.2} frame_p90={f90:.2} frame_p99={f99:.2} gpui_draw_p50={g50:.2} gpui_draw_p90={g90:.2} gl_p50={gl50:.2} parse_p50={p50:.2} mcycles_p50={mc50:.2} mcycles_p90={mc90:.2} allocs_p50={al50:.0} alloc_kb_p50={akb50:.1} pf_mean={pf_mean:.2} chase_min_ns={:.0} chase_med_ns={:.0} verdict={} quads={} sprites={} paths={} path_tiles={} data_kb={:.1} gl_err=0x{gl_err:x}",
+        chase.min_ns, chase.median_ns, verdict.tag(), last.quads, last.sprites, last.paths, last.path_tiles, last.data_kb
     );
-    println!("{}", format_memory_latency_verdict(chase));
+    println!("{}", format_dock_perf_verdict(f50, &format!("over {frames} frames"), chase));
 
     let dbg: serde_json::Value = serde_json::from_str(&host.debug_json())?;
     println!("profile_json {}", dbg["profile"]);

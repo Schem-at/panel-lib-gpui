@@ -163,20 +163,24 @@ See [docs/architecture.md](docs/architecture.md) for the design.
 
 ## Diagnostics
 
-When the first panel is docked, the native host logs a plain memory-latency check to `latest.log` (and repeats it once
-after 3 seconds if the result changes):
+Three seconds after the first panel is docked, the native host logs a single summary of docked overlay frame time and
+random memory latency to `latest.log`:
 
 ```text
-[panel-lib] memory latency: 105 ns min / 110 ns median per random access (normal)
+[panel-lib] docked frame 2.1 ms median over 3 s (normal); memory latency 112 ns min / 120 ns median
 ```
 
-It runs three 16 MiB random pointer-chasing passes and bases the verdict on the minimum (so a single transient
-scheduling spike does not false-alarm). If the minimum exceeds 250 ns per access, it logs `SLOW MEMORY MODE` to flag an
-environment slowdown (most commonly a virtual machine backing guest RAM with 4 KB host pages, where nested page walks
-make docked panels render ~5× slower than on bare metal). To check a machine outside Minecraft/JVM, build and run the
-standalone headless benchmark (`cd native && cargo build --release -p panel_host --bin dock_bench`, then run
-`dock_bench`), which prints a single `BENCH ... chase_min_ns=... chase_med_ns=... mem=normal|SLOW` line and the same
-verdict.
+Memory latency is the minimum of three disjoint 16 MiB random pointer-chasing passes (filtering out transient spikes).
+When the 3 s docked frame median is at least 6 ms:
+
+* **Memory min ≥ 170 ns** logs `SLOW MEMORY MODE` — an environment slowdown (most commonly a virtual machine backing
+  guest RAM with 4 KB host pages, where nested page walks make docked panels render ~5× slower than on bare metal).
+* **Memory min < 170 ns** logs `SLOW FRAMES, memory normal` — a genuine panel-lib performance issue worth reporting.
+
+To test a machine outside Minecraft/JVM, build and run the standalone headless benchmark
+(`cd native && cargo build --release -p panel_host --bin dock_bench`, then run `dock_bench`), which prints a
+`BENCH ... frame_p50=... chase_min_ns=... chase_med_ns=... verdict=normal|SLOW_MEMORY|SLOW_FRAMES` line and the same
+plain summary.
 
 ## Licence
 
