@@ -140,14 +140,19 @@ fn main() -> anyhow::Result<()> {
     check("blur releases keyboard", !host.wants_keyboard());
 
     // Native view slot: the built-in sample view, plus a kind no host registers.
-    let nv = |label: &str| {
+    let nv = |label: &str, with_modal: bool| {
+        let modal = if with_modal {
+            r#","modal":{"id":"m1","title":"Confirm","message":"Close?","confirm":"Yes","cancel":"Cancel"}"#
+        } else {
+            ""
+        };
         format!(
             r##"{{"accent":"#5b8def","menus":[],"panels":[{{"id":"demo:nv","title":"Native","w":320,"h":300,"body":[
                {{"t":"native","id":"s","kind":"panel-lib.sample","h":120,"props":{{"label":"{label}"}}}},
-               {{"t":"native","id":"x","kind":"nobody.registers.this","h":40}}]}}]}}"##
+               {{"t":"native","id":"x","kind":"nobody.registers.this","h":40}}]}}]{modal}}}"##
         )
     };
-    host.set_tree_json(&nv("sample"))?;
+    host.set_tree_json(&nv("sample", false))?;
     frame(&mut host);
     frame(&mut host);
     let v: serde_json::Value = serde_json::from_str(&host.debug_json())?;
@@ -164,6 +169,30 @@ fn main() -> anyhow::Result<()> {
     println!("native events: {ev}");
     check("Up handled by the view", up);
     check("view emits count=1", ev.contains(r#""kind":"native","id":"demo:nv/s","value":{"name":"count","data":1}"#));
+
+    // Open a library modal while the sample view is focused and selected: modal must win keys & Escape,
+    // the view must lose focus while the modal is open and get it back when the modal closes.
+    host.set_tree_json(&nv("sample", true))?;
+    frame(&mut host);
+    check("modal blurs focused native view", !host.native_focused());
+    host.drain_events_json();
+    host.key(265, 1, 0); // Up while modal is open must not reach the sample view
+    host.key(265, 0, 0);
+    frame(&mut host);
+    let ev_up = host.drain_events_json().unwrap_or_default();
+    check("Up while modal open does not reach native view", !ev_up.contains(r#""kind":"native""#));
+    let modal_esc = host.key(256, 1, 0);
+    host.key(256, 0, 0);
+    frame(&mut host);
+    let ev_esc = host.drain_events_json().unwrap_or_default();
+    println!("modal escape events: {ev_esc}");
+    check("Escape while modal open is handled by modal", modal_esc);
+    check("Escape closes modal", ev_esc.contains(r#""kind":"modal","id":"m1","value":false"#));
+    host.set_tree_json(&nv("sample", false))?;
+    frame(&mut host);
+    check("closing modal restores native view focus", host.native_focused());
+
+    // Sample view's selection must still be set (it did not receive the Escape that closed the modal).
     let esc1 = host.key(256, 1, 0);
     host.key(256, 0, 0);
     frame(&mut host);
@@ -171,7 +200,7 @@ fn main() -> anyhow::Result<()> {
     host.key(256, 0, 0);
     check("first Escape clears the view's selection (handled)", esc1);
     check("second Escape is not handled (panel-lib's turn)", !esc2);
-    host.set_tree_json(&nv("relabelled"))?;
+    host.set_tree_json(&nv("relabelled", false))?;
     frame(&mut host);
     check("props update keeps focus in the same view", host.native_focused());
     gl.write_png(&format!("{out}/overlay_5_native.png"))?;

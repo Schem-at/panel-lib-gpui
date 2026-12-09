@@ -243,12 +243,15 @@ impl UiModel {
         Some(out)
     }
 
-    /// True while keyboard focus is inside a native view.
+    /// True while keyboard focus is inside a native view (never while a library modal is open).
     pub fn native_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.natives.values().any(|s| s.slot_focus.contains_focused(window, cx))
+        self.tree.modal.is_none() && self.natives.values().any(|s| s.slot_focus.contains_focused(window, cx))
     }
 
     pub fn focus_input(&self, full: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tree.modal.is_some() {
+            return false;
+        }
         if let Some(n) = self.natives.get(full) {
             window.focus(n.view_focus.as_ref().unwrap_or(&n.slot_focus), cx);
             return true;

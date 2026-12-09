@@ -59,6 +59,23 @@ object InputRouter {
     @JvmStatic fun onKey(key: Int, action: Int, mods: Int): Boolean {
         if (!ready() || key < 0) return false
         if (action == Compat.RELEASE && hookKeys.remove(key)) return true
+        // A library modal wins over everything underneath (including a focused native view).
+        if (Registry.modal != null) {
+            if (key == Compat.KEY_ESCAPE && action != Compat.RELEASE && Overlay.isVisible()) {
+                Overlay.onEscape()
+                return true
+            }
+            if (action == Compat.RELEASE) {
+                if (!capturedKeys.remove(key)) return false
+                if (!Native.nativeFocused()) Native.key(key, 0, mods)
+                return true
+            }
+            if (!Overlay.isFocused()) return false
+            capturedKeys += key
+            // Only forward once focus has left any native view (guards the window before the next setTree).
+            if (!Native.nativeFocused()) Native.key(key, action, mods)
+            return true
+        }
         // A focused native view (Ui.nativeView) sees each key first; panel-lib's and mods' keys get what it leaves.
         val toView = action != Compat.RELEASE && Overlay.isFocused() && Native.nativeFocused()
         if (toView && Native.key(key, action, mods)) {
@@ -66,7 +83,7 @@ object InputRouter {
             return true
         }
         // Mods' overlay key handlers: keys no text input takes (and Escape, which never types).
-        if (action != Compat.RELEASE && Overlay.isFocused() && Registry.modal == null && (key == Compat.KEY_ESCAPE || !Native.wantsKeyboard()) &&
+        if (action != Compat.RELEASE && Overlay.isFocused() && (key == Compat.KEY_ESCAPE || !Native.wantsKeyboard()) &&
             Registry.overlayKey(key, mods)) {
             hookKeys += key
             return true
@@ -87,7 +104,12 @@ object InputRouter {
     }
 
     @JvmStatic fun onChar(codepoint: Int): Boolean {
-        if (!ready() || !Overlay.isFocused() || !Native.wantsKeyboard()) return false
+        if (!ready() || !Overlay.isFocused()) return false
+        if (Registry.modal != null) {
+            if (!Native.nativeFocused() && Native.wantsKeyboard()) Native.text(String(Character.toChars(codepoint)))
+            return true
+        }
+        if (!Native.wantsKeyboard()) return false
         Native.text(String(Character.toChars(codepoint)))
         return true
     }

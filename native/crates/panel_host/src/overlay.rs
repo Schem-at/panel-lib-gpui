@@ -10,9 +10,10 @@ use crate::{
     widgets::{Ctx, render_nodes},
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, hsla, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    WeakFocusHandle, Window, canvas, deferred, div, hsla, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     IconName, Sizable as _,
@@ -98,6 +99,9 @@ pub struct Overlay {
     /// A full-window hitbox inserted before anything else each frame. Where an occluding hitbox (a UI surface)
     /// covers a point, this one is not hovered there: that is how the host knows the game must not get the mouse.
     pub probe: Rc<std::cell::RefCell<Option<gpui::Hitbox>>>,
+    /// Focus handle held by the library modal while open; the previous focus is saved and restored on close.
+    modal_focus: FocusHandle,
+    modal_saved_focus: Option<WeakFocusHandle>,
     _subs: Vec<Subscription>,
 }
 
@@ -136,6 +140,8 @@ impl Overlay {
             cmd_log: Vec::new(),
             spawned: 0,
             probe: Rc::default(),
+            modal_focus: cx.focus_handle(),
+            modal_saved_focus: None,
             _subs: subs,
         }
     }
@@ -151,12 +157,37 @@ impl Overlay {
     pub fn set_tree(&mut self, tree: UiTree, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.model.read(cx).tree != tree;
         if changed {
+            let was_modal = self.model.read(cx).tree.modal.is_some();
+            let has_modal = tree.modal.is_some();
+            let game_focus = tree.game_focus;
+            if !was_modal && has_modal {
+                self.modal_saved_focus = window
+                    .focused(cx)
+                    .filter(|fh| fh != &self.modal_focus)
+                    .map(|fh| fh.downgrade());
+            }
             self.model.update(cx, |m, cx| {
                 m.tree = tree;
                 m.gc();
                 cx.notify();
             });
             self.sync(window, cx);
+            if has_modal {
+                if !was_modal || !self.modal_focus.is_focused(window) {
+                    window.focus(&self.modal_focus, cx);
+                }
+            } else if was_modal {
+                let prev = self.modal_saved_focus.take();
+                if !game_focus {
+                    if let Some(fh) = prev.and_then(|w| w.upgrade()) {
+                        window.focus(&fh, cx);
+                    } else if self.modal_focus.is_focused(window) {
+                        window.blur(cx);
+                    }
+                } else if self.modal_focus.is_focused(window) {
+                    window.blur(cx);
+                }
+            }
         }
     }
 
@@ -725,11 +756,22 @@ impl Overlay {
 
     fn render_modal_inner(&self, m: &ModalSpec, cx: &mut Context<Self>) -> AnyElement {
         let pal = crate::style::current();
-        let (yes_id, no_id) = (m.id.clone(), m.id.clone());
+        let (yes_id, no_id, esc_id) = (m.id.clone(), m.id.clone(), m.id.clone());
         let confirm = Button::new("modal-confirm").label(m.confirm.clone()).small();
         let confirm = if m.danger { confirm.danger() } else { confirm.primary() };
         div()
             .id("modal-scrim")
+            .track_focus(&self.modal_focus)
+            .key_context("PanelLibModal")
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    this.emit(cx, UiEvent::new("modal", esc_id.clone()).with(false));
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                window.focus(&this.modal_focus, cx);
+            }))
             .absolute()
             .size_full()
             .occlude()

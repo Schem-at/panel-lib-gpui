@@ -303,7 +303,15 @@ impl Host {
     }
 
     pub fn text(&mut self, s: &str) -> bool {
+        if self.has_modal() {
+            return false;
+        }
         self.app.insert_text(self.window, s)
+    }
+
+    fn has_modal(&self) -> bool {
+        let o = self.overlay.clone();
+        self.app.update(|cx| o.read(cx).model.read(cx).tree.modal.is_some())
     }
 
     /// The game panel's rectangle (logical px) while panels are docked, so Minecraft can render into
@@ -356,7 +364,7 @@ impl Host {
     }
 
     pub fn wants_keyboard(&self) -> bool {
-        self.app.wants_text_input(self.window)
+        !self.has_modal() && self.app.wants_text_input(self.window)
     }
 
     pub fn cursor(&self) -> i32 {

@@ -28,8 +28,9 @@ internal object Registry : PanelLibGpuiApi {
         for (c in cmds) runCatching { Native.command(c) }.onFailure { PanelLibGpui.LOG.error("layout command failed", it) }
     }
 
-    /** After the tree is set: retry a pending focusInput until the field has been drawn. */
+    /** After the tree is set: retry a pending focusInput until the field has been drawn (paused while a modal is open). */
     fun flushFocus() {
+        if (modal != null) return
         val (id, left) = pendingFocus ?: return
         if (!Native.isLoaded()) return
         val r = runCatching { Native.command(Json.write(mapOf("op" to "focus", "id" to id))) }.getOrNull()

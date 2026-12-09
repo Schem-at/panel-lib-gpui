@@ -23,6 +23,8 @@ mod.panel("editor", "Script") {
 - Keys: while the view has focus it sees every key first. panel-lib's Escape (close the panel, leave the overlay) and
   the mods' overlay keys only get keys the view did not handle (`cx.stop_propagation()`), so Escape closes the
   view's popup before the panel. Typed characters reach it when it has a text input focused, as for text fields.
+  Library modals (`api.confirm`) always win over a focused view: opening a modal moves focus to the modal and closing
+  it restores focus to the view.
 
 ## In Rust: registering a view
 
