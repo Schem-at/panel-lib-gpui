@@ -5,7 +5,25 @@
 use super::gl_atlas::GlAtlas;
 use gpui::{AtlasTextureId, Background, DevicePixels, PathCurve, PathPaint, PathTile, PrimitiveBatch, Scene, Size};
 use glow::HasContext as _;
-use std::sync::Arc;
+use std::{sync::Arc, time::{Duration, Instant}};
+
+/// CPU/GL sub-stage timings from the most recent [GlRenderer::draw] call.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct RenderTimings {
+    pub save: Duration,
+    pub pack: Duration,
+    pub upload: Duration,
+    pub exec: Duration,
+    pub restore: Duration,
+    pub data_bytes: usize,
+    pub drew: bool,
+}
+
+impl RenderTimings {
+    pub fn total(self) -> Duration {
+        self.save + self.pack + self.upload + self.exec + self.restore
+    }
+}
 
 const SHADER_SRC: &str = include_str!("shaders.glsl");
 const DATA_WIDTH: i32 = 2048;
@@ -142,6 +160,7 @@ pub struct GlRenderer {
     failed: bool,
     /// glGetTexLevelParameteriv (glow 0.16 has no wrapper): host texture sizes for cover-fit sprites.
     get_tex_level_iv: Option<unsafe extern "system" fn(u32, i32, u32, *mut i32)>,
+    last_timings: RenderTimings,
 }
 
 impl GlRenderer {
@@ -166,7 +185,16 @@ impl GlRenderer {
             path_tiles: Vec::new(),
             cmds: Vec::new(),
             failed: false,
+            last_timings: RenderTimings::default(),
         }
+    }
+
+    pub(crate) fn reset_timings(&mut self) {
+        self.last_timings = RenderTimings::default();
+    }
+
+    pub(crate) fn last_timings(&self) -> RenderTimings {
+        self.last_timings
     }
 
     pub(crate) fn gl(&self) -> &glow::Context {
@@ -179,7 +207,9 @@ impl GlRenderer {
             return;
         }
         unsafe {
+            let t0 = Instant::now();
             let saved = self.save_state();
+            let t_save = t0.elapsed();
             if self.gpu.is_none() {
                 match self.init_gpu() {
                     Ok(gpu) => self.gpu = Some(gpu),
@@ -191,10 +221,23 @@ impl GlRenderer {
                     }
                 }
             }
+            let t1 = Instant::now();
             self.pack(scene);
+            let t2 = Instant::now();
             log::trace!(target: "panel_gpui_gl", "draw {}x{}: {} cmds, {} texels", viewport.width.0, viewport.height.0, self.cmds.len(), self.data.len() / 4);
-            self.execute(viewport, saved.draw_fbo);
+            let (upload, exec, data_bytes) = self.execute(viewport, saved.draw_fbo);
+            let t3 = Instant::now();
             self.restore_state(&saved);
+            let t4 = Instant::now();
+            self.last_timings = RenderTimings {
+                save: t_save,
+                pack: t2 - t1,
+                upload,
+                exec,
+                restore: t4 - t3,
+                data_bytes,
+                drew: true,
+            };
         }
     }
 
@@ -417,8 +460,9 @@ impl GlRenderer {
 
     // ---------------------------------------------------------------- execution
 
-    unsafe fn execute(&mut self, viewport: Size<DevicePixels>, target: Option<glow::Framebuffer>) {
+    unsafe fn execute(&mut self, viewport: Size<DevicePixels>, target: Option<glow::Framebuffer>) -> (Duration, Duration, usize) {
         let (w, h) = (viewport.width.0, viewport.height.0);
+        let t_upload0 = Instant::now();
         unsafe {
             let gl = &self.gl;
             gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
@@ -433,10 +477,11 @@ impl GlRenderer {
             self.atlas.flush(gl);
         }
         if self.cmds.is_empty() {
-            return;
+            return (t_upload0.elapsed(), Duration::ZERO, 0);
         }
         unsafe {
-            self.upload_data();
+            let data_bytes = self.upload_data();
+            let t_exec0 = Instant::now();
             let gl = &self.gl;
             let gpu = self.gpu.as_ref().unwrap();
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, target);
@@ -484,6 +529,7 @@ impl GlRenderer {
                     }
                 }
             }
+            (t_exec0 - t_upload0, t_exec0.elapsed(), data_bytes)
         }
     }
 
@@ -501,13 +547,14 @@ impl GlRenderer {
         }
     }
 
-    unsafe fn upload_data(&mut self) {
+    unsafe fn upload_data(&mut self) -> usize {
         let texels = (self.data.len() / 4) as i32;
         let rows = ((texels + DATA_WIDTH - 1) / DATA_WIDTH).max(1);
         self.data.resize((rows * DATA_WIDTH * 4) as usize, 0.0);
         let gpu = self.gpu.as_mut().unwrap();
         let gl = &self.gl;
         let bytes: &[u8] = bytemuck_cast(&self.data);
+        let len = bytes.len();
         unsafe {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(gpu.data_tex));
@@ -518,6 +565,7 @@ impl GlRenderer {
             }
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, DATA_WIDTH, rows, glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(Some(bytes)));
         }
+        len
     }
 
     // ---------------------------------------------------------------- setup

@@ -1,6 +1,6 @@
 //! The embedded platform and its public facade, [EmbeddedApp].
 
-use super::{dispatcher::EmbeddedDispatcher, gl_atlas::GlAtlas, gl_renderer::GlRenderer, window::EmbeddedWindow};
+use super::{dispatcher::EmbeddedDispatcher, gl_atlas::GlAtlas, gl_renderer::{GlRenderer, RenderTimings}, window::EmbeddedWindow};
 use gpui::{
     Action, ActivityGuard, AnyWindowHandle, App, Application, ApplicationHandle, AssetSource, BackgroundExecutor, Bounds,
     ClipboardItem, CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, Keymap,
@@ -350,6 +350,7 @@ impl EmbeddedApp {
 
     /// Lay out (if dirty) and draw the window into the currently bound draw framebuffer.
     pub fn frame(&self, window: AnyWindowHandle, force_render: bool) {
+        self.platform.renderer.borrow_mut().reset_timings();
         if let Some(w) = self.platform.window(window) {
             w.request_frame(RequestFrameOptions {
                 require_presentation: true,
@@ -358,6 +359,11 @@ impl EmbeddedApp {
                 signal_source: gpui::FrameRequestSource::NativeCallback,
             });
         }
+    }
+
+    /// Sub-stage timings of the GL draw performed during the most recent [Self::frame].
+    pub fn last_render_timings(&self) -> RenderTimings {
+        self.platform.renderer.borrow().last_timings()
     }
 
     /// Deliver an input event. Returns gpui's dispatch result.

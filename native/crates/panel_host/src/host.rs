@@ -243,8 +243,20 @@ impl Host {
         self.app.pump(Duration::from_millis(4));
         let t1 = std::time::Instant::now();
         self.app.frame(self.window, false);
+        let frame_dur = t1.elapsed();
+        let gl = self.app.last_render_timings();
+        let gl_total = if gl.drew { gl.total() } else { Duration::ZERO };
         self.prof.add(2, t1 - t0);
-        self.prof.add(3, t1.elapsed());
+        self.prof.add(3, frame_dur);
+        self.prof.add(5, frame_dur.saturating_sub(gl_total));
+        if gl.drew {
+            self.prof.add(6, gl.save);
+            self.prof.add(7, gl.pack);
+            self.prof.add(8, gl.upload);
+            self.prof.add(9, gl.exec);
+            self.prof.add(10, gl.restore);
+            self.prof.data_kb = gl.data_bytes as f32 / 1024.;
+        }
         if self.prof.gpu {
             let t2 = std::time::Instant::now();
             unsafe { self.gl_finish() };
@@ -470,8 +482,11 @@ impl Host {
 /// Per-stage timings (exponential moving averages, ms) for debug_json.
 #[derive(Default)]
 pub struct Prof {
-    ms: [f32; 5],
+    /// 0 parse, 1 set_tree, 2 pump, 3 frame, 4 gpu_finish,
+    /// 5 gpui_draw (frame - gl), 6 gl_save, 7 gl_pack, 8 gl_upload, 9 gl_exec, 10 gl_restore.
+    ms: [f32; 11],
     pub json_kb: f32,
+    pub data_kb: f32,
     /// Also time a glFinish after each frame (GPU cost of the overlay); toggled by the "profile" command.
     pub gpu: bool,
 }
@@ -483,7 +498,22 @@ impl Prof {
     }
     fn json(&self) -> serde_json::Value {
         let r = |v: f32| (v * 100.).round() / 100.;
-        serde_json::json!({"parse": r(self.ms[0]), "set_tree": r(self.ms[1]), "pump": r(self.ms[2]), "frame": r(self.ms[3]), "gpu_finish": r(self.ms[4]), "tree_kb": r(self.json_kb), "gpu": self.gpu})
+        serde_json::json!({
+            "parse": r(self.ms[0]),
+            "set_tree": r(self.ms[1]),
+            "pump": r(self.ms[2]),
+            "frame": r(self.ms[3]),
+            "gpui_draw": r(self.ms[5]),
+            "gl_save": r(self.ms[6]),
+            "gl_pack": r(self.ms[7]),
+            "gl_upload": r(self.ms[8]),
+            "gl_exec": r(self.ms[9]),
+            "gl_restore": r(self.ms[10]),
+            "gpu_finish": r(self.ms[4]),
+            "tree_kb": r(self.json_kb),
+            "data_kb": r(self.data_kb),
+            "gpu": self.gpu,
+        })
     }
 }
 
