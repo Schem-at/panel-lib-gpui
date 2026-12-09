@@ -5,7 +5,7 @@ pub mod charts;
 pub mod demo;
 pub mod dock;
 pub mod gl_loader;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod headless;
 pub mod host;
 pub mod jni_api;

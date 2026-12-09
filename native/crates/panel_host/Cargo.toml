@@ -20,6 +20,10 @@ path = "src/bin/overlay_test.rs"
 [[bin]]
 name = "gallery"
 path = "src/bin/gallery.rs"
+
+[[bin]]
+name = "dock_bench"
+path = "src/bin/dock_bench.rs"
 [features]
 default = ["jni-onload"]
 # Exports JNI_OnLoad. Extended hosts (crates that link panel_host and add native views) turn it off and export

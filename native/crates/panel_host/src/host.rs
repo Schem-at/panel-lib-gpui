@@ -20,6 +20,24 @@ use std::{cell::RefCell, ffi::c_void, rc::Rc, time::{Duration, Instant}};
 struct HostServices;
 impl EmbeddedHost for HostServices {}
 
+/// Raw (unsmoothed) measurements from the most recent `Host::frame` call, for benchmarks like `dock_bench`.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct FrameSample {
+    pub frame_ms: f32,
+    pub gpui_draw_ms: f32,
+    pub gl_ms: f32,
+    pub mcycles: f32,
+    pub pf: u32,
+    pub allocs: u64,
+    pub deallocs: u64,
+    pub alloc_kb: f32,
+    pub quads: usize,
+    pub sprites: usize,
+    pub paths: usize,
+    pub path_tiles: usize,
+    pub data_kb: f32,
+}
+
 pub struct Host {
     app: EmbeddedApp,
     window: AnyWindowHandle,
@@ -37,12 +55,15 @@ pub struct Host {
     cursor: bool,
     pub frames: u64,
     prof: Prof,
+    last_sample: FrameSample,
     gl_finish: Option<unsafe extern "C" fn()>,
     logged_dock_diag: bool,
     docked_since: Option<Instant>,
     logged_dock_3s_diag: bool,
-    /// Pre-allocated scratch buffer touched by `mcal_touch` to measure memory bandwidth/EPT without malloc.
+    /// Pre-allocated 4 MiB scratch buffer touched sequentially by `mcal_touch` (no malloc).
     cal_buf: Vec<u8>,
+    /// Pre-allocated 16 MiB random single-cycle buffer (262,144 cache lines / 4,096 pages) for `mcal_chase`.
+    chase_buf: Vec<u32>,
 }
 
 fn mods(bits: i32) -> Modifiers {
@@ -172,11 +193,13 @@ impl Host {
             cursor: false,
             frames: 0,
             prof: Prof::default(),
+            last_sample: FrameSample::default(),
             gl_finish,
             logged_dock_diag: false,
             docked_since: None,
             logged_dock_3s_diag: false,
             cal_buf: vec![0xA5u8; 4 * 1024 * 1024],
+            chase_buf: make_chase_buf(),
         };
         host.log_diagnostics("startup");
         Ok(host)
@@ -266,9 +289,15 @@ impl Host {
         let gl = self.app.last_render_timings();
         let text = self.app.last_text_timings();
         let gl_total = if gl.drew { gl.total() } else { Duration::ZERO };
+        let frame_mcycles = cyc1.saturating_sub(cyc0) as f32 / 1_000_000.;
+        let frame_pf = pf1.wrapping_sub(pf0);
+        let frame_allocs = alloc1.allocs.saturating_sub(alloc0.allocs);
+        let frame_deallocs = alloc1.deallocs.saturating_sub(alloc0.deallocs);
+        let frame_alloc_kb = alloc1.bytes.saturating_sub(alloc0.bytes) as f32 / 1024.;
+        let gpui_draw_dur = frame_dur.saturating_sub(gl_total);
         self.prof.add(2, t1 - t0);
         self.prof.add(3, frame_dur);
-        self.prof.add(5, frame_dur.saturating_sub(gl_total));
+        self.prof.add(5, gpui_draw_dur);
         self.prof.add(11, draw.overlay_render);
         self.prof.add(12, draw.req_layout);
         self.prof.add(13, draw.taffy);
@@ -280,11 +309,11 @@ impl Host {
         self.prof.add_scalar(0, text.layout_calls as f32);
         self.prof.add_scalar(1, text.raster_calls as f32);
         self.prof.add_scalar(2, text.font_id_calls as f32);
-        self.prof.add_scalar(3, cyc1.saturating_sub(cyc0) as f32 / 1_000_000.);
-        self.prof.add_scalar(4, pf1.wrapping_sub(pf0) as f32);
-        self.prof.add_scalar(5, alloc1.allocs.saturating_sub(alloc0.allocs) as f32);
-        self.prof.add_scalar(6, alloc1.deallocs.saturating_sub(alloc0.deallocs) as f32);
-        self.prof.add_scalar(7, alloc1.bytes.saturating_sub(alloc0.bytes) as f32 / 1024.);
+        self.prof.add_scalar(3, frame_mcycles);
+        self.prof.add_scalar(4, frame_pf as f32);
+        self.prof.add_scalar(5, frame_allocs as f32);
+        self.prof.add_scalar(6, frame_deallocs as f32);
+        self.prof.add_scalar(7, frame_alloc_kb);
         self.prof.cpu = current_processor();
         if gl.drew {
             self.prof.add(6, gl.save);
@@ -298,6 +327,21 @@ impl Host {
             self.prof.paths = gl.paths;
             self.prof.path_tiles = gl.path_tiles;
         }
+        self.last_sample = FrameSample {
+            frame_ms: frame_dur.as_secs_f32() * 1000.,
+            gpui_draw_ms: gpui_draw_dur.as_secs_f32() * 1000.,
+            gl_ms: gl_total.as_secs_f32() * 1000.,
+            mcycles: frame_mcycles,
+            pf: frame_pf,
+            allocs: frame_allocs,
+            deallocs: frame_deallocs,
+            alloc_kb: frame_alloc_kb,
+            quads: self.prof.quads,
+            sprites: self.prof.sprites,
+            paths: self.prof.paths,
+            path_tiles: self.prof.path_tiles,
+            data_kb: self.prof.data_kb,
+        };
         if self.prof.gpu {
             let t2 = std::time::Instant::now();
             unsafe { self.gl_finish() };
@@ -314,6 +358,54 @@ impl Host {
                 self.log_diagnostics("dock_3s");
             }
         }
+    }
+
+    pub fn last_frame_sample(&self) -> FrameSample {
+        self.last_sample
+    }
+
+    /// Run CPU, allocator, sequential memory, and 16 MiB random pointer-chasing calibrations and format them
+    /// as a compact `diag[<tag>:mem]` summary line (shared between in-game logs and `dock_bench`).
+    pub fn format_mem_diag(&mut self, tag: &str) -> String {
+        let (cal_ms, cal_mcycles) = cpu_calibration();
+        let mcal_small = mem_small_alloc_calibration();
+        let mcal_a1 = mem_alloc_calibration(0x33);
+        let mcal_a2 = mem_alloc_calibration(0x55);
+        let mcal_touch = mem_touch_calibration(&mut self.cal_buf);
+        let mcal_chase = mem_chase_calibration(&self.chase_buf);
+        let mem = process_mem_info();
+        let (heap_compat, heap_count) = process_heap_info();
+        let (cpu, prio, pclass) = thread_sched_info();
+        format!(
+            "diag[{tag}:mem] alloc={} frames={} cpu={} prio={} pclass={:#x} heap_compat={} heaps={} cal={:.2}ms/{:.2}Mc mcal_small={:.2}ms/{:.2}Mc/pf={} mcal_a1={:.2}ms/{:.2}Mc/pf={} mcal_a2={:.2}ms/{:.2}Mc/pf={} mcal_touch={:.2}ms/{:.2}Mc/pf={} mcal_chase={:.2}ms/{:.2}Mc/pf={} pf_total={} ws={:.0}MB commit={:.0}MB",
+            crate::alloc_stats::allocator_name(),
+            self.frames,
+            cpu,
+            prio,
+            pclass,
+            heap_compat,
+            heap_count,
+            cal_ms,
+            cal_mcycles,
+            mcal_small.ms,
+            mcal_small.mcycles,
+            mcal_small.pf,
+            mcal_a1.ms,
+            mcal_a1.mcycles,
+            mcal_a1.pf,
+            mcal_a2.ms,
+            mcal_a2.mcycles,
+            mcal_a2.pf,
+            mcal_touch.ms,
+            mcal_touch.mcycles,
+            mcal_touch.pf,
+            mcal_chase.ms,
+            mcal_chase.mcycles,
+            mcal_chase.pf,
+            mem.page_faults,
+            mem.working_set_mb,
+            mem.pagefile_mb,
+        )
     }
 
     fn any_docked(&self) -> bool {
@@ -353,12 +445,6 @@ impl Host {
         let atlas = self.app.atlas_stats();
         let text_diag = self.app.text_diagnostics();
         let (cal_ms, cal_mcycles) = cpu_calibration();
-        let mcal_small = mem_small_alloc_calibration();
-        let mcal_a1 = mem_alloc_calibration(0x33);
-        let mcal_a2 = mem_alloc_calibration(0x55);
-        let mcal_touch = mem_touch_calibration(&mut self.cal_buf);
-        let mem = process_mem_info();
-        let (heap_compat, heap_count) = process_heap_info();
         let (cpu, prio, pclass) = thread_sched_info();
         log::info!(
             target: "panel_host",
@@ -382,32 +468,8 @@ impl Host {
             fonts,
             text_diag,
         );
-        log::info!(
-            target: "panel_host",
-            "diag[{tag}:mem] alloc={} frames={} cpu={} heap_compat={} heaps={} cal={:.2}ms/{:.2}Mc mcal_small={:.2}ms/{:.2}Mc/pf={} mcal_a1={:.2}ms/{:.2}Mc/pf={} mcal_a2={:.2}ms/{:.2}Mc/pf={} mcal_touch={:.2}ms/{:.2}Mc/pf={} pf_total={} ws={:.0}MB commit={:.0}MB",
-            crate::alloc_stats::allocator_name(),
-            self.frames,
-            cpu,
-            heap_compat,
-            heap_count,
-            cal_ms,
-            cal_mcycles,
-            mcal_small.ms,
-            mcal_small.mcycles,
-            mcal_small.pf,
-            mcal_a1.ms,
-            mcal_a1.mcycles,
-            mcal_a1.pf,
-            mcal_a2.ms,
-            mcal_a2.mcycles,
-            mcal_a2.pf,
-            mcal_touch.ms,
-            mcal_touch.mcycles,
-            mcal_touch.pf,
-            mem.page_faults,
-            mem.working_set_mb,
-            mem.pagefile_mb,
-        );
+        let mem_line = self.format_mem_diag(tag);
+        log::info!(target: "panel_host", "{mem_line}");
     }
 
     fn dispatch(&mut self, input: PlatformInput) -> bool {
@@ -936,6 +998,46 @@ fn mem_touch_calibration(buf: &mut [u8]) -> MemCal {
         }
     }
     std::hint::black_box(acc);
+    let pf1 = process_mem_info().page_faults;
+    let c1 = thread_cycles();
+    MemCal {
+        ms: t0.elapsed().as_secs_f32() * 1000.,
+        mcycles: c1.saturating_sub(c0) as f32 / 1_000_000.,
+        pf: pf1.wrapping_sub(pf0),
+    }
+}
+
+/// Build a 16 MiB single-cycle random permutation across 262,144 cache lines (4,096 pages) via Sattolo's algorithm.
+fn make_chase_buf() -> Vec<u32> {
+    const LINES: usize = 16 * 1024 * 1024 / 64;
+    let mut order: Vec<u32> = (0..LINES as u32).collect();
+    let mut rng: u64 = 0x243f_6a88_85a3_08d3;
+    for i in (1..LINES).rev() {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        let j = (rng as usize) % i;
+        order.swap(i, j);
+    }
+    let mut buf = vec![0u32; LINES * 16];
+    for (i, &next) in order.iter().enumerate() {
+        buf[i * 16] = next;
+    }
+    buf
+}
+
+/// Dependent random pointer-chasing over 16 MiB (32,768 hops across 4,096 pages, one load per 64 B cache line).
+/// Defeats hardware stride prefetching and exceeds L1/L2 dTLB to expose L3/DRAM/EPT/page-placement latency.
+fn mem_chase_calibration(buf: &[u32]) -> MemCal {
+    let t0 = Instant::now();
+    let c0 = thread_cycles();
+    let pf0 = process_mem_info().page_faults;
+    let mut idx = std::hint::black_box(0usize);
+    for _ in 0..32_768u32 {
+        // SAFETY: make_chase_buf stores values < LINES, so idx * 16 < buf.len().
+        idx = unsafe { *buf.get_unchecked(idx * 16) } as usize;
+    }
+    std::hint::black_box(idx);
     let pf1 = process_mem_info().page_faults;
     let c1 = thread_cycles();
     MemCal {
