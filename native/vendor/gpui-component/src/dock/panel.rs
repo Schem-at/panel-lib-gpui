@@ -143,6 +143,13 @@ pub trait Panel: gpui_base::dock::Panel {
     ///
     /// `false` for a panel that carries its own chrome. A group holding
     /// several panels still draws its tabs, so every panel stays reachable.
+    /// panel-lib-gpui addition: the tab group paints no fill while this panel is its active tab, so what is
+    /// behind the dock shows through (an embedder's game view).
+    fn transparent(&self, cx: &App) -> bool {
+        let _ = cx;
+        false
+    }
+
     /// panel-lib-gpui addition: a theme for the tab group while this panel is its active tab (tab bar, toolbar and
     /// frame); None keeps the global theme.
     fn theme(&self, cx: &App) -> Option<crate::Theme> {
@@ -168,6 +175,7 @@ pub trait PanelView: gpui_base::dock::PanelView {
     fn inner_padding(&self, cx: &App) -> bool;
     fn title_bar(&self, cx: &App) -> bool;
     fn theme(&self, cx: &App) -> Option<crate::Theme>;
+    fn transparent(&self, cx: &App) -> bool;
 }
 
 impl<T: Panel> PanelView for Entity<T> {
@@ -212,6 +220,10 @@ impl<T: Panel> PanelView for Entity<T> {
 
     fn theme(&self, cx: &App) -> Option<crate::Theme> {
         self.read(cx).theme(cx)
+    }
+
+    fn transparent(&self, cx: &App) -> bool {
+        self.read(cx).transparent(cx)
     }
 }
 

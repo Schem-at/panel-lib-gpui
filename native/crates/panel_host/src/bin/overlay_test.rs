@@ -53,6 +53,9 @@ fn main() -> anyhow::Result<()> {
         }
     };
     check("game area passes through", !host.wants_mouse(800., 600.));
+    // The game (cleared to sky blue by clear_game) shows through where there is no UI.
+    let sky = gl.pixel((800. * scale) as i32, (600. * scale) as i32);
+    check(&format!("game visible behind the overlay {sky:?}"), sky[2] > 200 && sky[0] < 140);
     check("panel title captures", host.wants_mouse(120., 70.));
     check("toolbar captures", host.wants_mouse(600., 10.));
 

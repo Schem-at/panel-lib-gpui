@@ -86,7 +86,8 @@ fn create_text_system() -> Arc<dyn PlatformTextSystem> {
     }
     #[cfg(target_os = "linux")]
     {
-        return Arc::new(gpui_wgpu::CosmicTextSystem::new());
+        // Fallback family: panel-lib bundles Inter (added at startup).
+        return Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
     }
     #[cfg(target_os = "windows")]
     {

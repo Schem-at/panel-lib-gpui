@@ -69,6 +69,18 @@ impl Headless {
         }
     }
 
+    /// RGBA of the framebuffer pixel at (x, y) from the top-left, in framebuffer pixels.
+    pub fn pixel(&self, x: i32, y: i32) -> [u8; 4] {
+        let mut px = [0u8; 4];
+        unsafe {
+            let bind_fb: unsafe extern "C" fn(u32, u32) = std::mem::transmute(self.loader.load("glBindFramebuffer"));
+            bind_fb(0x8CA8, self.fbo);
+            let read: unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void) = std::mem::transmute(self.loader.load("glReadPixels"));
+            read(x, self.fh - 1 - y, 1, 1, 0x1908, 0x1401, px.as_mut_ptr() as *mut c_void);
+        }
+        px
+    }
+
     pub fn write_png(&self, path: &str) -> anyhow::Result<()> {
         let (fw, fh) = (self.fw, self.fh);
         let mut pixels = vec![0u8; (fw * fh * 4) as usize];

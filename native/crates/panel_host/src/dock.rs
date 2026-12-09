@@ -171,6 +171,10 @@ impl Panel for GamePanel {
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
         None
     }
+    /// The game shows through.
+    fn transparent(&self, _: &App) -> bool {
+        true
+    }
     fn title_bar(&self, _: &App) -> bool {
         false
     }

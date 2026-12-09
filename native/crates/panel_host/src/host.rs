@@ -120,13 +120,13 @@ impl Host {
                 log::warn!("bundled fonts failed to load: {e}");
             }
             Theme::change(ThemeMode::Dark, None, cx);
-            {
-                let theme = Theme::global_mut(cx);
+            // Through Theme::update, so the derived tokens (which Root and the dock paint) follow the colors.
+            Theme::update(cx, |theme| {
                 theme.font_size = px(13.);
                 theme.font_family = "Inter".into();
                 // Root paints the theme background over the whole window; keep the game visible.
                 theme.colors.background = gpui::transparent_black();
-            }
+            });
             let events = events.clone();
             let slot = overlay_slot.clone();
             let handle = cx.open_window(

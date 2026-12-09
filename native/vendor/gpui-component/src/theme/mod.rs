@@ -315,6 +315,16 @@ impl Theme {
         Self::edit(cx, false, edit)
     }
 
+    /// panel-lib-gpui addition: edit a theme that is not the global one (a scoped copy) the way
+    /// [`Theme::update`] edits the global: `colors` and `tokens` are reconciled afterwards.
+    pub fn reconciled<R>(&mut self, edit: impl FnOnce(&mut Theme) -> R) -> R {
+        let colors_before = self.colors;
+        let tokens_before = self.tokens;
+        let result = edit(self);
+        self.tokens.reconcile(&mut self.colors, &colors_before, &tokens_before);
+        result
+    }
+
     /// The write path behind [`Theme::update`] and [`Theme::change`].
     ///
     /// `reload_mode` loads the current mode's registered theme even when the

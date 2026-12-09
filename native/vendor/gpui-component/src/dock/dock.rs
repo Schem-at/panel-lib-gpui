@@ -1,6 +1,7 @@
 //! The gpui-component appearance for the dock area: the outer frame, the
 //! split frames, and one dock's chrome.
 
+use gpui::prelude::FluentBuilder as _;
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
@@ -71,9 +72,10 @@ impl DockAreaRenderer for DockSkin {
     fn split_frame(&self, node: NodeId, _: Axis, _: &mut Window, cx: &mut App) -> Stateful<Div> {
         // The size is base's; the background is this skin's, and is the only
         // reason this hook is implemented at all.
+        let fill = self.shared().split_fill.get();
         div()
             .id(("dock-split-frame", node.as_u64()))
-            .bg(cx.theme().tokens.tab_bar)
+            .when(fill, |this| this.bg(cx.theme().tokens.tab_bar))
     }
 
     fn render_dock(

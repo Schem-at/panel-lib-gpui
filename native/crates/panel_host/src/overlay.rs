@@ -109,6 +109,8 @@ impl Overlay {
         let panel_ids: PanelIds = Rc::default();
         let (dock_area, skin) = DockSkin::dock_area("panellib-dock", Some(1), window, cx);
         skin.set_toggle_button_visible(false, cx);
+        // The game shows through the centre; side groups paint their own fill.
+        skin.set_split_fill(false, cx);
         let game = cx.new(|cx| GamePanel::new(game_bounds.clone(), float_req.clone(), panel_ids.clone(), accent_cell.clone(), cx));
         dock_area.update(cx, |d, cx| d.set_center(DockLayout::tabs().panel_view(panel_handle(game), cx), window, cx));
         let subs = vec![

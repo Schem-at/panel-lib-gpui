@@ -16,7 +16,8 @@ impl ThemeScope {
 /// The global theme with [p] applied.
 pub fn theme_for(p: &Palette, cx: &App) -> Theme {
     let mut t = Theme::global(cx).clone();
-    apply(&mut t, p);
+    // Reconciled: components read `tokens`, which are derived from `colors`.
+    t.reconciled(|t| apply(t, p));
     t
 }
 

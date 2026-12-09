@@ -137,6 +137,8 @@ pub(crate) struct SkinShared {
     close_button_visible: Cell<bool>,
     collapsed_tab_bar_visible: Cell<bool>,
     split_divider_line_visible: Cell<bool>,
+    /// panel-lib-gpui addition: whether split frames paint the tab bar color behind their groups.
+    split_fill: Cell<bool>,
     /// The dock whose resize handle is being dragged, if any. Only one can be.
     resizing_dock: Cell<Option<DockPlacement>>,
     /// Whether that dock was open when the drag began, so the release can
@@ -222,6 +224,7 @@ impl DockSkin {
                 close_button_visible: Cell::new(false),
                 collapsed_tab_bar_visible: Cell::new(true),
                 split_divider_line_visible: Cell::new(true),
+                split_fill: Cell::new(true),
                 resizing_dock: Cell::new(None),
                 resize_started_open: Cell::new(false),
             }),
@@ -276,6 +279,13 @@ impl DockSkin {
     /// Shown by default. Hide it when the panels already sit apart; the
     /// indicator still appears on hover and while dragging, and the hit area
     /// is unchanged.
+    /// panel-lib-gpui addition: `false` leaves split frames unpainted, so an embedder's content behind the dock
+    /// shows through around a transparent panel (each tab group still paints its own fill).
+    pub fn set_split_fill(&self, fill: bool, cx: &mut App) {
+        self.shared.split_fill.set(fill);
+        self.shared.notify(cx);
+    }
+
     pub fn is_split_divider_line_visible(&self) -> bool {
         self.shared.split_divider_line_visible.get()
     }
