@@ -41,11 +41,9 @@ pub(crate) struct EmbeddedWindowState {
     close_cb: Option<Box<dyn FnOnce()>>,
     appearance_cb: Option<Box<dyn FnMut()>>,
     hit_test_cb: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
-    /// Scenes handed to [PlatformWindow::draw]; gpui calls it only for a newly painted scene.
-    scenes_drawn: u64,
     /// Set by [PlatformWindow::prepare_frame] (called only by Window::draw, not re-presents).
     scene_redrawn: bool,
-    /// Monotonic generation bumped when Window::draw runs or an animated sprite updates in place.
+    /// Monotonic count of newly painted (or sprite-animated) scenes; unchanged on pure re-presents.
     scene_gen: u64,
 }
 
@@ -86,14 +84,13 @@ impl EmbeddedWindow {
             close_cb: None,
             appearance_cb: None,
             hit_test_cb: None,
-            scenes_drawn: 0,
             scene_redrawn: false,
             scene_gen: 0,
         })))
     }
 
     pub(crate) fn scenes_drawn(&self) -> u64 {
-        self.0.borrow().scenes_drawn
+        self.0.borrow().scene_gen
     }
 
     pub(crate) fn handle(&self) -> AnyWindowHandle {
@@ -359,7 +356,6 @@ impl PlatformWindow for EmbeddedWindow {
             if redrawn || animated || state.scene_gen == 0 {
                 state.scene_gen += 1;
             }
-            state.scenes_drawn += 1;
             (state.handle, state.renderer.clone(), state.scene_gen)
         };
         renderer.borrow_mut().draw(scene, device, (handle, scene_gen));

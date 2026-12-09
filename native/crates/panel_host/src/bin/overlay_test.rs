@@ -298,6 +298,21 @@ fn main() -> anyhow::Result<()> {
     let top_float = d_float["order"].as_array().and_then(|a| a.last()).and_then(|v| v.as_str()).unwrap_or("");
     check(&format!("activate raised floating panel demo:a (top={top_float})"), top_float == "demo:a");
 
+    // scenes_drawn stays unchanged on pure re-presents and increments on a dirty redraw (used by OffscreenOverlay).
+    host.frame(w, h, scale);
+    let s0 = host.scenes_drawn();
+    host.frame(w, h, scale);
+    host.frame(w, h, scale);
+    let s1 = host.scenes_drawn();
+    check(&format!("scenes_drawn flat on unchanged frames ({s0} -> {s1})"), s1 == s0);
+    let two_panels_updated = r##"{"accent":"#5b8def","menus":[],"panels":[
+        {"id":"demo:a","title":"Alpha updated","w":260,"h":200,"body":[{"t":"text","s":"Alpha 2"}]},
+        {"id":"demo:b","title":"Beta","w":260,"h":200,"body":[{"t":"text","s":"Beta"}]}]}"##;
+    host.set_tree_json(two_panels_updated)?;
+    host.frame(w, h, scale);
+    let s2 = host.scenes_drawn();
+    check(&format!("scenes_drawn increments on dirty frame ({s1} -> {s2})"), s2 == s1 + 1);
+
     println!("dbg3 {dbg}");
     host.shutdown();
 
