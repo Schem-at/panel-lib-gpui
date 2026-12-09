@@ -290,6 +290,7 @@ impl Host {
         self.app.pump(Duration::from_millis(4));
         let t1 = std::time::Instant::now();
         crate::overlay::reset_draw_stats();
+        let scenes_before = self.scenes_drawn();
         let cyc0 = thread_cycles();
         let pf0 = process_mem_info().page_faults;
         let alloc0 = crate::alloc_stats::snapshot();
@@ -298,6 +299,7 @@ impl Host {
         let pf1 = process_mem_info().page_faults;
         let cyc1 = thread_cycles();
         let frame_dur = t1.elapsed();
+        let redrawn = self.scenes_drawn() != scenes_before;
         let draw = crate::overlay::take_draw_stats();
         let gl = self.app.last_render_timings();
         let text = self.app.last_text_timings();
@@ -363,8 +365,10 @@ impl Host {
         self.frames += 1;
         if self.any_docked() {
             let since = *self.docked_since.get_or_insert_with(Instant::now);
-            if !self.logged_dock_3s_diag {
-                self.dock_frame_samples.push(self.last_sample.frame_ms);
+            // Record only actual gpui redraws (independent of Command::Profile / prof.gpu): unchanged frames just
+            // re-present the cached GL scene in ~0.02 ms and would dilute the median to 0.0 ms at high FPS.
+            if !self.logged_dock_3s_diag && redrawn {
+                self.dock_frame_samples.push(frame_dur.as_secs_f32() * 1000.);
             }
             if !self.logged_dock_diag {
                 self.logged_dock_diag = true;
@@ -1098,7 +1102,14 @@ pub fn classify_dock_perf(frame_median_ms: f32, chase: ChaseSummary) -> PerfVerd
 }
 
 /// Plain, player-readable docked frame-time + memory-latency verdict line.
-pub fn format_dock_perf_verdict(frame_median_ms: f32, window_desc: &str, chase: ChaseSummary) -> String {
+/// When `frame_median_ms` is `None` (no redrawn docked frames recorded), logs `docked frame n/a` instead of `0.0 ms (normal)`.
+pub fn format_dock_perf_verdict(frame_median_ms: Option<f32>, window_desc: &str, chase: ChaseSummary) -> String {
+    let Some(frame_median_ms) = frame_median_ms else {
+        return format!(
+            "[panel-lib] docked frame n/a (no redraws {window_desc}); memory latency {:.0} ns min / {:.0} ns median",
+            chase.min_ns, chase.median_ns
+        );
+    };
     match classify_dock_perf(frame_median_ms, chase) {
         PerfVerdict::Normal => format!(
             "[panel-lib] docked frame {frame_median_ms:.1} ms median {window_desc} (normal); memory latency {:.0} ns min / {:.0} ns median",
@@ -1115,13 +1126,13 @@ pub fn format_dock_perf_verdict(frame_median_ms: f32, window_desc: &str, chase: 
     }
 }
 
-fn median_f32(vals: &mut [f32]) -> f32 {
+fn median_f32(vals: &mut [f32]) -> Option<f32> {
     if vals.is_empty() {
-        return 0.0;
+        return None;
     }
     vals.sort_by(|a, b| a.total_cmp(b));
     let mid = vals.len() / 2;
-    if vals.len() % 2 == 1 { vals[mid] } else { (vals[mid - 1] + vals[mid]) * 0.5 }
+    Some(if vals.len() % 2 == 1 { vals[mid] } else { (vals[mid - 1] + vals[mid]) * 0.5 })
 }
 
 /// Run `mem_chase_calibration` 3 times across disjoint segments of the 16 MiB cycle (advancing `cursor`) and
@@ -1176,9 +1187,13 @@ impl Host {
 mod tests {
     use super::*;
 
+    /// Serialize headless GL tests that read process-wide `alloc_stats::snapshot()`.
+    static HEADLESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Unchanged docked panels must hit gpui's cached view path instead of rebuilding when another panel updates.
     #[test]
     fn unchanged_docked_panels_reuse_cached_render() {
+        let _guard = HEADLESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let gl = crate::headless::Headless::new(1280, 720).unwrap();
         let mut host = unsafe { Host::new(&mut |s| gl.loader.load(s), size(px(1280.), px(720.)), 1.).unwrap() };
         let vals: Vec<f32> = (0..40).map(|i| (i as f32 * 0.25).sin() * 50. + 50.).collect();
@@ -1243,24 +1258,94 @@ mod tests {
         let fast = ChaseSummary { min_ns: 125.0, median_ns: 132.0 };
         assert_eq!(classify_dock_perf(2.55, fast), PerfVerdict::Normal);
         assert_eq!(classify_dock_perf(5.9, ChaseSummary { min_ns: 210.0, median_ns: 230.0 }), PerfVerdict::Normal);
-        let ok = format_dock_perf_verdict(2.55, "over 3 s", fast);
+        let ok = format_dock_perf_verdict(Some(2.55), "over 3 s", fast);
         assert_eq!(
             ok,
             "[panel-lib] docked frame 2.5 ms median over 3 s (normal); memory latency 125 ns min / 132 ns median"
         );
 
+        // No redrawn samples -> explicit n/a (never 0.0 ms / normal).
+        let na = format_dock_perf_verdict(None, "over 3 s", fast);
+        assert_eq!(
+            na,
+            "[panel-lib] docked frame n/a (no redraws over 3 s); memory latency 125 ns min / 132 ns median"
+        );
+        assert!(!na.contains("(normal)"));
+        assert!(!na.contains("0.0 ms"));
+
         // Slow frames + elevated memory (>= 170 ns, incl. 190-220 ns in-game VM slow mode) -> SLOW MEMORY MODE.
         let vm_slow = ChaseSummary { min_ns: 192.0, median_ns: 205.0 };
         assert_eq!(classify_dock_perf(14.79, vm_slow), PerfVerdict::SlowMemory);
-        let slow_mem = format_dock_perf_verdict(14.79, "over 3 s", vm_slow);
+        let slow_mem = format_dock_perf_verdict(Some(14.79), "over 3 s", vm_slow);
         assert!(slow_mem.contains("docked frame 14.8 ms median over 3 s (SLOW)"));
         assert!(slow_mem.contains("memory latency 192 ns min / 205 ns median (high, normal is about 100-150): SLOW MEMORY MODE"));
 
         // Slow frames + normal memory (< 170 ns) -> report to mod author.
         let norm_mem = ChaseSummary { min_ns: 120.0, median_ns: 135.0 };
         assert_eq!(classify_dock_perf(11.4, norm_mem), PerfVerdict::SlowFrames);
-        let slow_fr = format_dock_perf_verdict(11.4, "over 3 s", norm_mem);
+        let slow_fr = format_dock_perf_verdict(Some(11.4), "over 3 s", norm_mem);
         assert!(slow_fr.contains("docked frame 11.4 ms median over 3 s (SLOW)"));
         assert!(slow_fr.contains("SLOW FRAMES, memory normal - please report this log to the mod author."));
+    }
+
+    /// Docked frame sampling works with dev profiling off and ignores unchanged re-present frames so high-FPS
+    /// idle frames cannot dilute the median to 0.0 ms.
+    #[test]
+    fn dock_3s_verdict_works_with_profiling_off() {
+        let _guard = HEADLESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let gl = crate::headless::Headless::new(1280, 720).unwrap();
+        let mut host = unsafe { Host::new(&mut |s| gl.loader.load(s), size(px(1280.), px(720.)), 1.).unwrap() };
+        assert!(!host.prof.gpu, "profiling must be off by default");
+
+        let make = |tick: usize| {
+            serde_json::json!({
+                "accent": "#5b8def",
+                "menus": [],
+                "panels": [{
+                    "id": "p:live",
+                    "title": "Live",
+                    "w": 300.0,
+                    "h": 300.0,
+                    "body": [
+                        {"t": "heading", "s": "Live"},
+                        {"t": "key_value", "k": "Tick", "v": format!("{tick}")},
+                        {"t": "progress", "value": ((tick % 10) as f32) / 10.0}
+                    ]
+                }]
+            })
+            .to_string()
+        };
+
+        host.set_tree_json(&make(0)).unwrap();
+        host.frame(1280., 720., 1.);
+        host.command_json(r#"{"op":"layout","right":[["p:live"]]}"#).unwrap();
+        host.frame(1280., 720., 1.); // on_dock
+
+        // Simulate high-FPS game loop (9 unchanged re-presents per 1 UI update) with profiling off.
+        for tick in 1..=10 {
+            host.set_tree_json(&make(tick)).unwrap();
+            host.frame(1280., 720., 1.); // redrawn
+            for _ in 0..9 {
+                host.frame(1280., 720., 1.); // unchanged re-present
+            }
+        }
+
+        // Only the redrawn frames should be in dock_frame_samples (not all ~101 frames), with a real >0 median.
+        assert!(
+            host.dock_frame_samples.len() >= 10 && host.dock_frame_samples.len() <= 13,
+            "expected only redrawn frames to be sampled, got {}",
+            host.dock_frame_samples.len()
+        );
+        let mut samples = host.dock_frame_samples.clone();
+        let med = median_f32(&mut samples).expect("expected median sample");
+        assert!(med > 0.05, "expected non-zero redraw median, got {med:.4} ms");
+
+        // Trigger the dock_3s verdict and verify it formats cleanly without 0.0 ms.
+        let (_, chase) = host.run_mem_diag("test");
+        let line = format_dock_perf_verdict(Some(med), "over 3 s", chase);
+        assert!(line.starts_with("[panel-lib] docked frame "));
+        assert!(!line.contains("0.0 ms"), "unexpected 0.0 ms in verdict: {line}");
+
+        host.shutdown();
     }
 }
