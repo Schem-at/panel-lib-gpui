@@ -15,7 +15,7 @@ use gpui::{
 };
 use gpui_component::{Root, Theme, ThemeMode};
 use gpui_embedded::{EmbeddedApp, EmbeddedHost};
-use std::{cell::RefCell, ffi::c_void, rc::Rc, time::{Duration, Instant}};
+use std::{cell::RefCell, collections::VecDeque, ffi::c_void, rc::Rc, time::{Duration, Instant}};
 
 struct HostServices;
 impl EmbeddedHost for HostServices {}
@@ -369,13 +369,13 @@ impl Host {
             Some(WatchAction::Initial3s(median_ms)) => {
                 self.log_diagnostics_with_verdict("dock_3s", Some((median_ms, "over 3 s")));
             }
-            Some(WatchAction::LaterSlow30s(median_ms)) => {
+            Some(WatchAction::LaterSlow10s(median_ms)) => {
                 let (mem_line, chase) = self.run_mem_diag("dock_slow");
                 log::info!(target: "panel_host", "{mem_line}");
                 log::info!(
                     target: "panel_host",
                     "{}",
-                    format_dock_perf_verdict(Some(median_ms), "over 30 s", chase)
+                    format_dock_perf_verdict(Some(median_ms), "over 10 s", chase)
                 );
             }
             None => {}
@@ -1137,16 +1137,22 @@ fn median_f32(vals: &mut [f32]) -> Option<f32> {
 }
 
 const DOCK_INITIAL_WINDOW: Duration = Duration::from_secs(3);
-const DOCK_LATER_WINDOW: Duration = Duration::from_secs(30);
-const MAX_WINDOW_SAMPLES: usize = 4096;
+const DOCK_BUCKET_LEN: Duration = Duration::from_secs(1);
+const DOCK_LATER_BUCKETS: usize = 10;
+const DOCK_LATER_MIN_SLOW_BUCKETS: usize = 6;
+const DOCK_RECENT_MAX_AGE: Duration = Duration::from_secs(30);
+const MAX_INITIAL_SAMPLES: usize = 4096;
+const MAX_BUCKET_SAMPLES: usize = 1024;
 
 #[derive(Debug, PartialEq)]
 enum WatchAction {
     Initial3s(Option<f32>),
-    LaterSlow30s(f32),
+    LaterSlow10s(f32),
 }
 
-/// Tracks redrawn docked frame durations over the initial 3 s window and subsequent 30 s windows.
+/// Tracks redrawn docked frame durations over the initial 3 s window and subsequent 1 s time-weighted buckets
+/// (sliding 10-second window). Time-weighting by 1 s buckets prevents high-FPS fast periods (~200 FPS) from
+/// outvoting low-FPS slow periods (~28 FPS) by frame count when slowness sets in mid-session.
 /// Emits at most one initial 3 s check and at most one later SLOW alert per session (never downgrades
 /// from SLOW back to normal, and runs no extra work or chases during normal sessions).
 #[derive(Default)]
@@ -1155,6 +1161,7 @@ struct DockPerfWatch {
     initial_logged: bool,
     slow_logged: bool,
     samples: Vec<f32>,
+    recent_secs: VecDeque<(Instant, f32)>,
 }
 
 impl DockPerfWatch {
@@ -1165,10 +1172,12 @@ impl DockPerfWatch {
         if !docked {
             self.window_start = None;
             self.samples.clear();
+            self.recent_secs.clear();
             return None;
         }
         let start = *self.window_start.get_or_insert(now);
-        if redrawn && self.samples.len() < MAX_WINDOW_SAMPLES {
+        let sample_cap = if self.initial_logged { MAX_BUCKET_SAMPLES } else { MAX_INITIAL_SAMPLES };
+        if redrawn && self.samples.len() < sample_cap {
             self.samples.push(frame_ms);
         }
         if !self.initial_logged {
@@ -1179,24 +1188,47 @@ impl DockPerfWatch {
                 if median.is_some_and(|m| m >= SLOW_FRAME_MS_THRESHOLD) {
                     self.slow_logged = true;
                     self.samples.shrink_to_fit();
+                    self.recent_secs.clear();
+                    self.recent_secs.shrink_to_fit();
                     self.window_start = None;
                 } else {
                     self.window_start = Some(now);
                 }
                 return Some(WatchAction::Initial3s(median));
             }
-        } else if now.saturating_duration_since(start) >= DOCK_LATER_WINDOW {
-            let median = median_f32(&mut self.samples);
-            self.samples.clear();
-            if let Some(m) = median
-                && m >= SLOW_FRAME_MS_THRESHOLD
-            {
-                self.slow_logged = true;
-                self.samples.shrink_to_fit();
-                self.window_start = None;
-                return Some(WatchAction::LaterSlow30s(m));
-            }
+        } else if now.saturating_duration_since(start) >= DOCK_BUCKET_LEN {
             self.window_start = Some(now);
+            if let Some(sec_med) = median_f32(&mut self.samples) {
+                self.samples.clear();
+                self.recent_secs.push_back((now, sec_med));
+                while let Some(&(ts, _)) = self.recent_secs.front() {
+                    if now.saturating_duration_since(ts) > DOCK_RECENT_MAX_AGE {
+                        self.recent_secs.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                while self.recent_secs.len() > DOCK_LATER_BUCKETS {
+                    self.recent_secs.pop_front();
+                }
+                if self.recent_secs.len() == DOCK_LATER_BUCKETS {
+                    let slow_count = self
+                        .recent_secs
+                        .iter()
+                        .filter(|&&(_, m)| m >= SLOW_FRAME_MS_THRESHOLD)
+                        .count();
+                    if slow_count >= DOCK_LATER_MIN_SLOW_BUCKETS {
+                        let mut vals: Vec<f32> = self.recent_secs.iter().map(|&(_, m)| m).collect();
+                        let med = median_f32(&mut vals).unwrap_or(SLOW_FRAME_MS_THRESHOLD);
+                        self.slow_logged = true;
+                        self.samples.shrink_to_fit();
+                        self.recent_secs.clear();
+                        self.recent_secs.shrink_to_fit();
+                        self.window_start = None;
+                        return Some(WatchAction::LaterSlow10s(med));
+                    }
+                }
+            }
         }
         None
     }
@@ -1417,41 +1449,75 @@ mod tests {
     }
 
     #[test]
-    fn dock_perf_watch_later_30s_slow_and_no_downgrade() {
+    fn dock_perf_watch_later_10s_slow_fps_fair_and_no_downgrade() {
         let t0 = Instant::now();
 
-        // Case 1: Normal at 3 s (4.2 ms), normal at 33 s (3.0 ms), turns slow at 63 s (16.3 ms),
-        // then stays silent forever (no second SLOW line and never downgrades to normal).
+        // Case 1: Normal at 3 s (2.0 ms), stays fast at high FPS (~200 FPS) for 12 s, then transitions to slow
+        // at low FPS (~30 FPS, 13.0 ms). Time-weighted 1 s buckets must fire LaterSlow10s once 6 of the last
+        // 10 active seconds are slow (not outvoted by the high-FPS fast frames), and never fire again.
         let mut w = DockPerfWatch::default();
-        assert_eq!(w.on_frame(t0, true, true, 4.2), None);
+        assert_eq!(w.on_frame(t0, true, true, 2.0), None);
         assert_eq!(w.on_frame(t0 + Duration::from_secs(1), true, false, 0.02), None);
-        assert_eq!(w.on_frame(t0 + Duration::from_secs(3), true, true, 4.2), Some(WatchAction::Initial3s(Some(4.2))));
-        // First 30 s window: still fast -> no action, no chase.
-        assert_eq!(w.on_frame(t0 + Duration::from_secs(15), true, true, 3.0), None);
-        assert_eq!(w.on_frame(t0 + Duration::from_secs(33), true, true, 3.0), None);
-        // Second 30 s window: turns slow (16.3 ms) with idle re-presents mixed in -> fires LaterSlow30s once.
-        assert_eq!(w.on_frame(t0 + Duration::from_secs(40), true, true, 16.3), None);
-        for s in 41..62 {
-            assert_eq!(w.on_frame(t0 + Duration::from_secs(s), true, false, 0.02), None);
-        }
-        assert_eq!(w.on_frame(t0 + Duration::from_secs(63), true, true, 16.3), Some(WatchAction::LaterSlow30s(16.3)));
-        // Further slow or fast windows never fire again.
-        assert_eq!(w.on_frame(t0 + Duration::from_secs(95), true, true, 18.0), None);
-        assert_eq!(w.on_frame(t0 + Duration::from_secs(130), true, true, 1.5), None);
-        assert!(w.samples.is_empty());
+        assert_eq!(w.on_frame(t0 + Duration::from_secs(3), true, true, 2.0), Some(WatchAction::Initial3s(Some(2.0))));
 
-        // Case 2: Already slow at 3 s -> never fires a later 30 s line and never downgrades to normal.
+        // 12 fast seconds at 200 redraws/sec -> stays normal, no action.
+        for sec in 0..12u64 {
+            let base = t0 + Duration::from_secs(3 + sec);
+            for f in 1..=200u64 {
+                let ts = base + Duration::from_millis(f * 5);
+                assert_eq!(w.on_frame(ts, true, true, 1.9), None);
+            }
+        }
+
+        // Transition to slow mode (30 redraws/sec at 13.0 ms): must trigger within 6 s (at sec 6 of slowness).
+        let mut fired = None;
+        for sec in 0..10u64 {
+            let base = t0 + Duration::from_secs(15 + sec);
+            for f in 1..=30u64 {
+                let ts = base + Duration::from_millis((f * 1000) / 30);
+                if let Some(act) = w.on_frame(ts, true, true, 13.0) {
+                    assert!(fired.is_none(), "must fire at most once");
+                    fired = Some((sec + 1, act));
+                }
+            }
+        }
+        assert_eq!(fired, Some((6, WatchAction::LaterSlow10s(13.0))));
+        // Further slow or fast windows never fire again.
+        for sec in 25..45u64 {
+            assert_eq!(w.on_frame(t0 + Duration::from_secs(sec), true, true, 18.0), None);
+            assert_eq!(w.on_frame(t0 + Duration::from_secs(sec + 25), true, true, 1.5), None);
+        }
+        assert!(w.samples.is_empty());
+        assert!(w.recent_secs.is_empty());
+
+        // Case 2: Transient 4 s spike in an otherwise normal session does NOT trigger LaterSlow10s.
+        let mut w_spike = DockPerfWatch::default();
+        assert_eq!(w_spike.on_frame(t0, true, true, 2.0), None);
+        assert_eq!(w_spike.on_frame(t0 + Duration::from_secs(3), true, true, 2.0), Some(WatchAction::Initial3s(Some(2.0))));
+        for sec in 4..=25u64 {
+            let ms = if (10..14).contains(&sec) { 15.0 } else { 2.0 };
+            assert_eq!(w_spike.on_frame(t0 + Duration::from_secs(sec), true, true, ms), None);
+        }
+
+        // Case 3: Already slow at 3 s -> never fires a later line and never downgrades to normal.
         let mut w2 = DockPerfWatch::default();
         assert_eq!(w2.on_frame(t0, true, true, 13.9), None);
         assert_eq!(w2.on_frame(t0 + Duration::from_secs(3), true, true, 14.1), Some(WatchAction::Initial3s(Some(14.0))));
-        assert_eq!(w2.on_frame(t0 + Duration::from_secs(35), true, true, 15.0), None);
-        assert_eq!(w2.on_frame(t0 + Duration::from_secs(70), true, true, 1.8), None);
+        for sec in 4..=30u64 {
+            assert_eq!(w2.on_frame(t0 + Duration::from_secs(sec), true, true, 15.0), None);
+            assert_eq!(w2.on_frame(t0 + Duration::from_secs(sec + 30), true, true, 1.8), None);
+        }
 
-        // Case 3: Idle at 3 s (n/a), then slow in a later 30 s window -> catches it.
+        // Case 4: Idle at 3 s (n/a), then slow over 10 active seconds -> catches it.
         let mut w3 = DockPerfWatch::default();
         assert_eq!(w3.on_frame(t0, true, false, 0.02), None);
         assert_eq!(w3.on_frame(t0 + Duration::from_secs(3), true, false, 0.02), Some(WatchAction::Initial3s(None)));
-        assert_eq!(w3.on_frame(t0 + Duration::from_secs(20), true, true, 12.0), None);
-        assert_eq!(w3.on_frame(t0 + Duration::from_secs(33), true, true, 12.0), Some(WatchAction::LaterSlow30s(12.0)));
+        let mut fired3 = None;
+        for sec in 1..=12u64 {
+            if let Some(act) = w3.on_frame(t0 + Duration::from_secs(3 + sec), true, true, 12.0) {
+                fired3 = Some((sec, act));
+            }
+        }
+        assert_eq!(fired3, Some((10, WatchAction::LaterSlow10s(12.0))));
     }
 }

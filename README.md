@@ -164,8 +164,8 @@ See [docs/architecture.md](docs/architecture.md) for the design.
 ## Diagnostics
 
 Three seconds after the first panel is docked, the native host logs a single summary of redrawn docked overlay frame
-time and random memory latency to `latest.log` (and if slowness sets in later, logs one follow-up `over 30 s` line the
-first time a 30 s docked window reaches a 6 ms median):
+time and random memory latency to `latest.log` (and if slowness sets in later, logs one follow-up `over 10 s` line the
+first time a sliding 10 s window of per-second docked medians has at least 6 slow seconds ≥ 6 ms):
 
 ```text
 [panel-lib] docked frame 2.1 ms median over 3 s (normal); memory latency 112 ns min / 120 ns median
