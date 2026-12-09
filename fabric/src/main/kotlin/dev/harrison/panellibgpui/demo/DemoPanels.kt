@@ -15,6 +15,8 @@ object DemoState {
     /** Last count and event the native sample view reported (smoke checks read these through state). */
     @JvmField var nativeCount = 0
     @JvmField var nativeEvents = 0
+    /** Number of times the demo has put "demo:swatch" via putNativeImage. */
+    @JvmField var imageGen = 0
     /** The colour picked in the example extended host's swatches (native/examples/extended_host), if it is loaded. */
     @JvmField var nativePick = ""
     /** flow.code test panel (with an extended host that has it, e.g. the connector's): last saved source, dirty flag. */
@@ -58,22 +60,39 @@ class DemoPanels : PanelLibGpuiEntrypoint {
             text("Panels stack; clicking one raises it.")
             keyValue("Counter (shared)", s.counter.toString())
         }
-        // Small generated 32x32 BGRA8 swatch for demo:native's panel-lib.sample view.
-        run {
+        // Generated 32x32 BGRA8 gradient with a 1px border for demo:native's panel-lib.sample view.
+        // Put when the Native view panel builds, and re-put with a new colour whenever DemoState.counter changes.
+        var lastSwatchCounter = Int.MIN_VALUE
+        fun putDemoSwatch(step: Int) {
             val w = 32; val h = 32
             val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+            val hue = Math.floorMod(step, 4)
             for (y in 0 until h) for (x in 0 until w) {
-                val checker = ((x / 8) + (y / 8)) and 1 == 0
-                val r = if (checker) (40 + x * 6).coerceAtMost(255) else 32
-                val g = if (checker) (140 + y * 3).coerceAtMost(255) else 200
-                val b = if (checker) 235 else (90 + x * 4).coerceAtMost(255)
+                val border = x == 0 || y == 0 || x == w - 1 || y == h - 1
+                val (r, g, b) = if (border) {
+                    Triple(235, 240, 248)
+                } else {
+                    val u = x * 255 / (w - 1)
+                    val v = y * 255 / (h - 1)
+                    when (hue) {
+                        0 -> Triple(28 + u / 3, 110 + v / 2, 240)
+                        1 -> Triple(245, 85 + v / 2, 28 + u / 4)
+                        2 -> Triple(32 + u / 4, 175 + v / 4, 70 + u / 2)
+                        else -> Triple(230, 50 + v / 2, 165 + u / 3)
+                    }
+                }
                 buf.put(b.toByte()).put(g.toByte()).put(r.toByte()).put(0xff.toByte())
             }
             buf.flip()
             api.putNativeImage("demo:swatch", w, h, buf)
+            s.imageGen++
         }
         // The native view slot with panel-lib's built-in sample view (Up/Down/Enter/Escape once it has focus).
-        mod.panel("native", "Native view", 320f, 260f) {
+        mod.panel("native", "Native view", 320f, 280f) {
+            if (lastSwatchCounter != s.counter) {
+                lastSwatchCounter = s.counter
+                putDemoSwatch(s.counter)
+            }
             text("A gpui view of the host's own, inside a panel.", dim = true)
             // Only with an extended host that registers it (native/examples/extended_host).
             if ("example.swatches" in api.nativeViewKinds())

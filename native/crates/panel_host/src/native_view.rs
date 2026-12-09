@@ -263,7 +263,7 @@ impl Render for Sample {
         let focused = self.focus.is_focused(window);
         let t = cx.theme();
         let (border, dim) = (if self.selected { t.ring } else { t.border }, t.muted_foreground);
-        let swatch = self.image_key.as_deref().and_then(image);
+        let swatch = self.image_key.as_deref().or(Some("demo:swatch")).and_then(image);
         div()
             .id("panel-lib-sample")
             .track_focus(&self.focus)
@@ -283,7 +283,7 @@ impl Render for Sample {
                 cx.stop_propagation();
             }))
             .size_full()
-            .min_h(px(60.))
+            .min_h(px(84.))
             .flex()
             .flex_col()
             .justify_center()
@@ -292,8 +292,16 @@ impl Render for Sample {
             .border_1()
             .border_color(border)
             .rounded(t.radius)
-            .when_some(swatch, |d, s| d.child(img(s).size(px(32.)).rounded(px(3.))))
-            .child(div().child(format!("{} · {}", self.label, self.count)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .when_some(swatch, |d, s| d.child(img(s).size(px(64.)).rounded(px(3.))))
+                    .child(div().child(format!("{} · {}", self.label, self.count))),
+            )
             .child(div().text_color(dim).text_xs().child(if focused { "focused: Up/Down, Enter, Escape" } else { "click to focus" }))
     }
 }

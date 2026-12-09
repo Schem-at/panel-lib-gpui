@@ -256,7 +256,7 @@ internal object DevDriver {
             ",\"failureNotified\":" + PanelLibGpui.isFailureNotified() +
             ",\"overlay\":" + PanelLibGpui.debugState() + ",\"demo\":{\"counter\":" + d.counter +
             ",\"name\":" + Json.write(d.name) + ",\"submitted\":" + Json.write(d.submitted) + ",\"nativeCount\":" + d.nativeCount +
-            ",\"nativeEvents\":" + d.nativeEvents + ",\"nativePick\":" + Json.write(d.nativePick) +
+            ",\"nativeEvents\":" + d.nativeEvents + ",\"imageGen\":" + d.imageGen + ",\"nativePick\":" + Json.write(d.nativePick) +
             ",\"scriptSaved\":" + Json.write(d.scriptSaved) + ",\"scriptDirty\":" + d.scriptDirty + ",\"scriptRuns\":" + d.scriptRuns + "}}"
     }
 
