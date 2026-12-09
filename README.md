@@ -81,7 +81,9 @@ another mod's console.
 
 Drag a panel's title to the left, right or bottom edge to dock it, drag tabs between docks, or pop a docked panel back
 out. While anything is docked, the game renders into the remaining space instead of being covered.
-`api.applyLayout(Layout(...))` sets a whole arrangement from code.
+`api.applyLayout(Layout(...))` sets a whole arrangement from code, and `panel.activate()` opens a panel and brings it
+to the front (selecting its tab and expanding its dock if docked, or raising it if floating) without disturbing
+user-resized dock sizes.
 
 ![Docking three panels to the left, bottom and right, then floating one again](docs/media/docking.gif)
 
