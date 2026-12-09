@@ -20,7 +20,56 @@ public final class Native {
     /** Dev builds: the cargo output this JVM loads (and hot-reloads) instead of the copy inside the jar. */
     public static final String DEV_NATIVE = System.getProperty("panellib.gpui.devNative");
 
+    /**
+     * The JNI and tree protocol version this jar speaks (native_view::HOST_ABI). An extended host reporting another
+     * is refused and panel-lib's own host loads instead.
+     */
+    public static final int HOST_ABI = 1;
+    private static volatile String hostOwner;
+    private static volatile String extendedError;
+
     public static boolean isLoaded() { return loaded; }
+    /** The mod whose extended host is loaded, or null for panel-lib's own. */
+    public static String hostOwner() { return hostOwner; }
+    /** Why a mod's extended host was refused, or null. */
+    public static String extendedError() { return extendedError; }
+
+    /** "macos-aarch64", "windows-x86_64", "linux-x86_64"...: the natives/ directory for this machine. */
+    public static String platformDir() {
+        String os = System.getProperty("os.name").toLowerCase();
+        String arch = System.getProperty("os.arch");
+        arch = (arch.equals("aarch64") || arch.equals("arm64")) ? "aarch64" : "x86_64";
+        return (os.contains("mac") ? "macos" : os.contains("win") ? "windows" : "linux") + "-" + arch;
+    }
+
+    /** The platform's file name for a native library: "panel_host" -> libpanel_host.dylib, panel_host.dll, libpanel_host.so. */
+    public static String libFile(String base) {
+        String os = System.getProperty("os.name").toLowerCase();
+        return os.contains("mac") ? "lib" + base + ".dylib" : os.contains("win") ? base + ".dll" : "lib" + base + ".so";
+    }
+
+    /**
+     * Loads a mod's extended host (panel_host plus the mod's native views) in place of panel-lib's own. False when it
+     * fails or speaks another {@link #HOST_ABI}; {@link #load} then loads panel-lib's host, whose JNI_OnLoad binds the
+     * methods below again.
+     */
+    public static synchronized boolean loadExtended(Path src, String owner) {
+        if (loaded) return false;
+        try {
+            loadCopy(src);
+            int abi = hostAbi();
+            if (abi != HOST_ABI) {
+                extendedError = "host ABI " + abi + ", this panel-lib-gpui needs " + HOST_ABI;
+                return false;
+            }
+            loaded = true;
+            hostOwner = owner;
+            return true;
+        } catch (Throwable t) {
+            extendedError = t.toString();
+            return false;
+        }
+    }
     public static String loadError() { return loadError; }
 
     public static synchronized void load() {
@@ -31,14 +80,8 @@ public final class Native {
                 loaded = true;
                 return;
             }
-            String os = System.getProperty("os.name").toLowerCase();
-            String arch = System.getProperty("os.arch");
-            arch = (arch.equals("aarch64") || arch.equals("arm64")) ? "aarch64" : "x86_64";
-            String tag; String lib;
-            if (os.contains("mac")) { tag = "macos"; lib = "libpanel_host.dylib"; }
-            else if (os.contains("win")) { tag = "windows"; lib = "panel_host.dll"; }
-            else { tag = "linux"; lib = "libpanel_host.so"; }
-            String res = "/natives/" + tag + "-" + arch + "/" + lib;
+            String lib = libFile("panel_host");
+            String res = "/natives/" + platformDir() + "/" + lib;
             try (InputStream in = Native.class.getResourceAsStream(res)) {
                 if (in == null) throw new IllegalStateException("native library missing from jar: " + res);
                 Path dir = Files.createTempDirectory("panellib-gpui");
@@ -99,4 +142,10 @@ public final class Native {
     public static native String command(String json);
     /** "x,y,w,h" of the game panel in logical px while panels are docked, else null. */
     public static native String gameViewport();
+    /** {@link #HOST_ABI} of the loaded library. */
+    public static native int hostAbi();
+    /** JSON array of the native view kinds the loaded host registers. */
+    public static native String nativeViewKinds();
+    /** True while keyboard focus is inside a native view. */
+    public static native boolean nativeFocused();
 }

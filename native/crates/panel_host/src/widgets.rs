@@ -129,7 +129,7 @@ pub fn render_nodes(nodes: &[Node], ctx: &Ctx, window: &mut Window, cx: &mut App
 /// then takes the remaining height instead of its content's.
 pub fn fills(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
-        Node::Scroll { h: None, .. } => true,
+        Node::Scroll { h: None, .. } | Node::Native { h: None, .. } => true,
         Node::Column { children, .. } => fills(children),
         Node::Boxed { children, row: false, h: None, .. } => fills(children),
         Node::Tabs { tabs, active, .. } => tabs.get(active.unwrap_or(0)).is_some_and(|t| fills(&t.children)),
@@ -389,6 +389,20 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .overflow_y_scroll()
                 .child(stack(None).pr(px(6.)).children(render_nodes(children, ctx, window, cx)))
                 .into_any_element()
+        }
+        Node::Native { id, kind, props, h } => {
+            let full = ctx.full(id);
+            let slot = ctx.model.update(cx, |m, cx| m.native(&full, kind, props, window, cx));
+            let base = div().flex().flex_col().min_h_0().map(|d| match h {
+                Some(h) => d.h(px(*h)),
+                None => d.flex_1(),
+            });
+            match slot {
+                Some((view, focus)) => base.track_focus(&focus).child(view).into_any_element(),
+                None => base
+                    .child(div().text_color(gpui_component::ActiveTheme::theme(cx).muted_foreground).child(format!("No native view \"{kind}\" in this panel-lib host")))
+                    .into_any_element(),
+            }
         }
         Node::Button { id, label, variant, disabled, selected, tooltip, w } => {
             let full = ctx.full(id);

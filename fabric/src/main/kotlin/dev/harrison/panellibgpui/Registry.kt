@@ -204,6 +204,20 @@ internal object Registry : PanelLibGpuiApi {
         "positive" to t.positive, "negative" to t.negative, "series" to (t.series ?: emptyList()), "flat" to t.flat, "dots" to t.dots,
         "caps_labels" to t.capsLabels)
 
+    /** A JSON value as Kotlin: maps, lists, Double, Boolean, String, null (native views' event data). */
+    private fun plain(v: com.google.gson.JsonElement): Any? = when {
+        v.isJsonNull -> null
+        v.isJsonObject -> v.asJsonObject.entrySet().associate { (k, e) -> k to plain(e) }
+        v.isJsonArray -> v.asJsonArray.map(::plain)
+        v.asJsonPrimitive.isBoolean -> v.asBoolean
+        v.asJsonPrimitive.isNumber -> v.asDouble
+        else -> v.asString
+    }
+
+    override fun nativeViewKinds(): Set<String> =
+        if (!Native.isLoaded()) emptySet()
+        else runCatching { JsonParser.parseString(Native.nativeViewKinds() ?: "[]").asJsonArray.map { it.asString }.toSet() }.getOrDefault(emptySet())
+
     fun dispatch(json: String) {
         val arr = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return
         for (el in arr) {
@@ -215,7 +229,8 @@ internal object Registry : PanelLibGpuiApi {
                 v == null || v.isJsonNull -> null
                 v.isJsonPrimitive && v.asJsonPrimitive.isBoolean -> v.asBoolean
                 v.isJsonPrimitive && v.asJsonPrimitive.isNumber -> v.asDouble
-                else -> v.asString
+                v.isJsonPrimitive -> v.asString
+                else -> plain(v)
             }
             PanelLibGpui.events.addLast(if (value != null) "$kind $id = $value" else "$kind $id")
             while (PanelLibGpui.events.size > 50) PanelLibGpui.events.removeFirst()

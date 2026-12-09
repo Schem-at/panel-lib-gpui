@@ -83,6 +83,18 @@ pub struct UiModel {
     bottom: HashMap<String, (bool, f32)>,
     /// Image drag in progress: (widget key, button, last position).
     pub drag: DragState,
+    /// Native view nodes (see native_view): full id -> live view.
+    natives: HashMap<String, NativeSlot>,
+}
+
+struct NativeSlot {
+    kind: String,
+    view: gpui::AnyView,
+    set_props: Option<Box<dyn FnMut(&serde_json::Value, &mut Window, &mut gpui::App)>>,
+    last_props: serde_json::Value,
+    /// Tracked by the slot's wrapper: focus inside the view is focus "within" it.
+    slot_focus: gpui::FocusHandle,
+    view_focus: Option<gpui::FocusHandle>,
 }
 
 pub type DragState = Rc<RefCell<Option<(String, gpui::MouseButton, gpui::Point<gpui::Pixels>)>>>;
@@ -110,6 +122,7 @@ impl UiModel {
             scrolls: HashMap::new(),
             bottom: HashMap::new(),
             drag: Rc::default(),
+            natives: HashMap::new(),
         }
     }
 
@@ -202,7 +215,44 @@ impl UiModel {
     }
 
     /// Focus the text input [full]; false when it has not been rendered yet.
+    /// The live view of a native node and its slot's focus handle; None when no host view has that kind.
+    pub fn native(&mut self, full: &str, kind: &str, props: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>)
+        -> Option<(gpui::AnyView, gpui::FocusHandle)> {
+        if let Some(slot) = self.natives.get_mut(full).filter(|s| s.kind == kind) {
+            if &slot.last_props != props {
+                slot.last_props = props.clone();
+                if let Some(f) = slot.set_props.as_mut() {
+                    f(props, window, cx);
+                }
+            }
+            return Some((slot.view.clone(), slot.slot_focus.clone()));
+        }
+        let factory = crate::native_view::factory(kind)?;
+        let ctx = crate::native_view::new_ctx(full, kind, self.events.clone());
+        let v = factory(&ctx, props, window, cx);
+        let slot = NativeSlot {
+            kind: kind.to_string(),
+            view: v.view,
+            set_props: v.set_props,
+            last_props: props.clone(),
+            slot_focus: cx.focus_handle(),
+            view_focus: v.focus,
+        };
+        let out = (slot.view.clone(), slot.slot_focus.clone());
+        self.natives.insert(full.to_string(), slot);
+        Some(out)
+    }
+
+    /// True while keyboard focus is inside a native view.
+    pub fn native_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.natives.values().any(|s| s.slot_focus.contains_focused(window, cx))
+    }
+
     pub fn focus_input(&self, full: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(n) = self.natives.get(full) {
+            window.focus(n.view_focus.as_ref().unwrap_or(&n.slot_focus), cx);
+            return true;
+        }
         let Some(slot) = self.inputs.get(full) else { return false };
         match &slot.state {
             TextEntity::Line(s) => s.update(cx, |s, cx| s.focus(window, cx)),
@@ -219,5 +269,6 @@ impl UiModel {
         self.sliders.retain(|k, _| keep(k));
         self.scrolls.retain(|k, _| keep(k));
         self.bottom.retain(|k, _| keep(k));
+        self.natives.retain(|k, _| keep(k));
     }
 }

@@ -59,6 +59,12 @@ object InputRouter {
     @JvmStatic fun onKey(key: Int, action: Int, mods: Int): Boolean {
         if (!ready() || key < 0) return false
         if (action == Compat.RELEASE && hookKeys.remove(key)) return true
+        // A focused native view (Ui.nativeView) sees each key first; panel-lib's and mods' keys get what it leaves.
+        val toView = action != Compat.RELEASE && Overlay.isFocused() && Native.nativeFocused()
+        if (toView && Native.key(key, action, mods)) {
+            capturedKeys += key
+            return true
+        }
         // Mods' overlay key handlers: keys no text input takes (and Escape, which never types).
         if (action != Compat.RELEASE && Overlay.isFocused() && Registry.modal == null && (key == Compat.KEY_ESCAPE || !Native.wantsKeyboard()) &&
             Registry.overlayKey(key, mods)) {
@@ -76,7 +82,7 @@ object InputRouter {
         }
         if (!Overlay.isFocused() || !Native.wantsKeyboard()) return false
         capturedKeys += key
-        Native.key(key, action, mods)
+        if (!toView) Native.key(key, action, mods)
         return true
     }
 

@@ -37,6 +37,11 @@ interface PanelLibGpuiApi {
      * split); panels in [float] (and any other open panel) float. Sizes ("left"/"right"/"bottom") in px.
      */
     fun applyLayout(layout: Layout)
+    /**
+     * The native view kinds the loaded host provides (see [Ui.nativeView]): panel-lib's own ("panel-lib.sample") and
+     * any an extended host registers. Empty when the native library did not load.
+     */
+    fun nativeViewKinds(): Set<String>
 }
 
 /** A dock layout preset. Each inner list is one tab group of full panel ids ("modId:panelId"). */
@@ -298,6 +303,23 @@ class Ui internal constructor(
         val t = Tabs(this).apply(content)
         node("tabs", "id" to id, "tabs" to t.tabs, "active" to active)
         if (onSelect != null) handlers[full(id)] = { e -> num(e.value)?.let { onSelect(it.toInt()) } }
+    }
+
+    // ---- native views
+    /**
+     * A gpui view of the host's, registered under [kind] (see native_view.rs; [PanelLibGpuiApi.nativeViewKinds] lists
+     * them). [props] go to the view as JSON whenever they change; [onEvent] gets what it emits (name, data: maps, lists,
+     * Double, Boolean, String or null). [height] null fills the panel's remaining height. While the view has keyboard
+     * focus it sees every key first; panel-lib's Escape and the overlay keys only get the keys it leaves.
+     * [PanelHandle.focusInput] with this [id] focuses the view.
+     */
+    fun nativeView(id: String, kind: String, props: Map<String, Any?> = emptyMap(), height: Float? = null,
+                   onEvent: (name: String, data: Any?) -> Unit = { _, _ -> }) {
+        node("native", "id" to id, "kind" to kind, "props" to props, "h" to height)
+        handlers[full(id)] = { e ->
+            val m = e.value as? Map<*, *>
+            if (e.kind == "native" && m != null) onEvent(m["name"] as? String ?: "", m["data"])
+        }
     }
 
     // ---- inputs

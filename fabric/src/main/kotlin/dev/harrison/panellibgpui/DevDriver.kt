@@ -248,7 +248,8 @@ internal object DevDriver {
         val d = dev.harrison.panellibgpui.demo.DemoState
         return "{\"fps\":" + mc.fps + ",\"renderer\":" + Json.write(Compat.rendererName()) +
             ",\"overlay\":" + PanelLibGpui.debugState() + ",\"demo\":{\"counter\":" + d.counter +
-            ",\"name\":" + Json.write(d.name) + ",\"submitted\":" + Json.write(d.submitted) + "}}"
+            ",\"name\":" + Json.write(d.name) + ",\"submitted\":" + Json.write(d.submitted) + ",\"nativeCount\":" + d.nativeCount +
+            ",\"nativeEvents\":" + d.nativeEvents + "}}"
     }
 
     /** Clicks the first button on the open screen whose label contains [label]. */

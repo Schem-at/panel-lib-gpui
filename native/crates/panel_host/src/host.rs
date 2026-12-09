@@ -98,6 +98,7 @@ impl Host {
     /// # Safety
     /// A GL 3.2+ core context must be current on this thread, and stay current for every later call.
     pub unsafe fn new(loader: &mut dyn FnMut(&str) -> *const c_void, logical: Size<Pixels>, scale: f32) -> anyhow::Result<Self> {
+        crate::native_view::register_builtins();
         let finish = loader("glFinish");
         let gl_finish = (!finish.is_null()).then(|| unsafe { std::mem::transmute::<*const c_void, unsafe extern "C" fn()>(finish) });
         let app = unsafe { EmbeddedApp::new(Rc::new(HostServices), Assets, loader) };
@@ -340,6 +341,18 @@ impl Host {
         let Some(hitbox) = probe.borrow().clone() else { return false };
         let w = self.window;
         self.app.update(|cx| w.update(cx, |_, window, _| !hitbox.is_hovered_at(p, window)).unwrap_or(false))
+    }
+
+    /// True while keyboard focus is inside a native view: keys then go to gpui before panel-lib's own (Escape...).
+    pub fn native_focused(&self) -> bool {
+        let (o, w) = (self.overlay.clone(), self.window);
+        self.app.update(|cx| {
+            w.update(cx, |_, window, cx| {
+                let model = o.read(cx).model.clone();
+                model.read(cx).native_focused(window, cx)
+            })
+            .unwrap_or(false)
+        })
     }
 
     pub fn wants_keyboard(&self) -> bool {

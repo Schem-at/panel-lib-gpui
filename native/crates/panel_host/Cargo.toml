@@ -20,6 +20,12 @@ path = "src/bin/overlay_test.rs"
 [[bin]]
 name = "gallery"
 path = "src/bin/gallery.rs"
+[features]
+default = ["jni-onload"]
+# Exports JNI_OnLoad. Extended hosts (crates that link panel_host and add native views) turn it off and export
+# their own, which calls panel_host::jni_api::on_load.
+jni-onload = []
+
 [dependencies]
 gpui.workspace = true
 anyhow.workspace = true

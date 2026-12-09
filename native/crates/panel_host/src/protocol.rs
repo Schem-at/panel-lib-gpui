@@ -266,6 +266,15 @@ pub enum Node {
         children: Vec<Node>,
     },
     // ---- inputs
+    /// A registered gpui view (see native_view). [h] = height in px; None fills the remaining height, like a scroll.
+    Native {
+        id: String,
+        kind: String,
+        #[serde(default)]
+        props: serde_json::Value,
+        #[serde(default)]
+        h: Option<f32>,
+    },
     Button {
         id: String,
         label: String,

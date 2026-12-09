@@ -135,6 +135,46 @@ fn main() -> anyhow::Result<()> {
     host.blur();
     frame(&mut host);
     check("blur releases keyboard", !host.wants_keyboard());
+
+    // Native view slot: the built-in sample view, plus a kind no host registers.
+    let nv = |label: &str| {
+        format!(
+            r##"{{"accent":"#5b8def","menus":[],"panels":[{{"id":"demo:nv","title":"Native","w":320,"h":300,"body":[
+               {{"t":"native","id":"s","kind":"panel-lib.sample","h":120,"props":{{"label":"{label}"}}}},
+               {{"t":"native","id":"x","kind":"nobody.registers.this","h":40}}]}}]}}"##
+        )
+    };
+    host.set_tree_json(&nv("sample"))?;
+    frame(&mut host);
+    frame(&mut host);
+    let v: serde_json::Value = serde_json::from_str(&host.debug_json())?;
+    let p = &v["positions"]["demo:nv"];
+    let (nx, ny) = (p[0].as_f64().unwrap_or(64.) as f32, p[1].as_f64().unwrap_or(58.) as f32);
+    check("native view not focused before a click", !host.native_focused());
+    click(&mut host, nx + 160., ny + 100.);
+    check("click focuses the native view", host.native_focused());
+    host.drain_events_json();
+    let up = host.key(265, 1, 0);
+    host.key(265, 0, 0);
+    frame(&mut host);
+    let ev = host.drain_events_json().unwrap_or_default();
+    println!("native events: {ev}");
+    check("Up handled by the view", up);
+    check("view emits count=1", ev.contains(r#""kind":"native","id":"demo:nv/s","value":{"name":"count","data":1}"#));
+    let esc1 = host.key(256, 1, 0);
+    host.key(256, 0, 0);
+    frame(&mut host);
+    let esc2 = host.key(256, 1, 0);
+    host.key(256, 0, 0);
+    check("first Escape clears the view's selection (handled)", esc1);
+    check("second Escape is not handled (panel-lib's turn)", !esc2);
+    host.set_tree_json(&nv("relabelled"))?;
+    frame(&mut host);
+    check("props update keeps focus in the same view", host.native_focused());
+    gl.write_png(&format!("{out}/overlay_5_native.png"))?;
+    host.blur();
+    frame(&mut host);
+    check("blur leaves the native view", !host.native_focused());
     println!("dbg3 {dbg}");
     println!("glError 0x{:x}", gl.gl_error());
     println!("RESULT {}", if fails == 0 { "ALL PASS" } else { "FAILURES" });

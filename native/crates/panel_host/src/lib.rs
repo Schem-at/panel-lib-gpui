@@ -10,6 +10,7 @@ pub mod host;
 pub mod jni_api;
 pub mod logger;
 pub mod model;
+pub mod native_view;
 pub mod offscreen;
 pub mod overlay;
 pub mod protocol;

@@ -276,8 +276,15 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_gameViewport
 /// Hot reload: each freshly loaded copy of this library binds Native's methods to itself. JNI resolves a
 /// native method once and keeps that binding, so without RegisterNatives a second System.load of a new
 /// copy would keep calling into the old one.
+#[cfg(feature = "jni-onload")]
 #[unsafe(no_mangle)]
 pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
+    on_load(vm)
+}
+
+/// Binds Native.java's methods to this library. An extended host (see native_view) depends on panel_host with
+/// `default-features = false`, registers its views in its own JNI_OnLoad and returns this.
+pub fn on_load(vm: JavaVM) -> jint {
     let Ok(mut env) = vm.get_env() else { return JNI_ERR };
     macro_rules! m {
         ($name:literal, $sig:literal, $f:ident) => {
@@ -304,6 +311,9 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
         m!("shutdown", "()V", Java_dev_harrison_panellibgpui_bridge_Native_shutdown),
         m!("command", "(Ljava/lang/String;)Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_command),
         m!("gameViewport", "()Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_gameViewport),
+        m!("hostAbi", "()I", native_host_abi),
+        m!("nativeViewKinds", "()Ljava/lang/String;", native_view_kinds),
+        m!("nativeFocused", "()Z", native_focused),
     ];
     match env.register_native_methods("dev/harrison/panellibgpui/bridge/Native", &methods) {
         Ok(()) => JNI_VERSION_1_8,
@@ -313,4 +323,20 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
             JNI_VERSION_1_8
         }
     }
+}
+
+/// The ABI this library was built for (native_view::HOST_ABI); Native.java refuses an extended host that differs.
+extern "system" fn native_host_abi(_env: JNIEnv, _c: JClass) -> jint {
+    crate::native_view::HOST_ABI
+}
+
+/// JSON array of the registered native view kinds.
+extern "system" fn native_view_kinds(mut env: JNIEnv, _c: JClass) -> jstring {
+    crate::native_view::register_builtins();
+    let kinds = serde_json::to_string(&crate::native_view::kinds()).ok();
+    to_jstring(&mut env, kinds)
+}
+
+extern "system" fn native_focused(_env: JNIEnv, _c: JClass) -> jboolean {
+    jb(with_host(false, |h| h.native_focused()))
 }

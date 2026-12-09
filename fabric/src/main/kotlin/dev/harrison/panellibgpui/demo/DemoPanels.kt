@@ -12,6 +12,9 @@ object DemoState {
     @JvmField var showPlayer = true
     @JvmField var name = ""
     @JvmField var submitted = ""
+    /** Last count and event the native sample view reported (smoke checks read these through state). */
+    @JvmField var nativeCount = 0
+    @JvmField var nativeEvents = 0
 }
 
 /** Built-in demo consumer of the API: exercises every widget, menus, modal, two panels. */
@@ -48,6 +51,16 @@ class DemoPanels : PanelLibGpuiEntrypoint {
         second = mod.panel("second", "Second panel", 280f, 240f) {
             text("Panels stack; clicking one raises it.")
             keyValue("Counter (shared)", s.counter.toString())
+        }
+        // The native view slot with panel-lib's built-in sample view (Up/Down/Enter/Escape once it has focus).
+        mod.panel("native", "Native view", 320f, 260f) {
+            text("A gpui view of the host's own, inside a panel.", dim = true)
+            nativeView("sample", "panel-lib.sample", mapOf("label" to "counter ${s.counter}")) { name, data ->
+                s.nativeEvents++
+                if (name == "count") s.nativeCount = (data as? Double)?.toInt() ?: s.nativeCount
+            }
+            keyValue("Events from the view", "${s.nativeEvents} (count ${s.nativeCount})")
+            text("Host kinds: " + api.nativeViewKinds().sorted().joinToString(), dim = true)
         }
         mod.menuSeparator()
         mod.menuItem("Reset counter") { s.counter = 0 }

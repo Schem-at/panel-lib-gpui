@@ -1,0 +1,18 @@
+# Native view slot: the demo's "Native view" panel with panel-lib's sample view, docked left. A click focuses the
+# view, Up twice reports count 2, and the first Escape is the view's (it clears its selection), so the panel stays open.
+key 74
+1000
+open demo:native
+800
+dock demo:native left
+1500
+click 150 300
+600
+key 265
+300
+key 265
+300
+key 256
+800
+shot {out}/{v}-native.png
+state
