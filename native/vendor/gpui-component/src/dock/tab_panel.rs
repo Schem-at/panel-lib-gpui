@@ -724,6 +724,8 @@ fn themed(group: &TabGroupContext, window: &mut Window, cx: &mut App, f: impl Fn
 impl TabGroupRenderer for TabGroupSkin {
     fn frame(&self, group: &TabGroupContext, _: &mut Window, cx: &mut App) -> Stateful<Div> {
         let bg = group_theme(group, cx).map_or(cx.theme().tokens.background, |t| t.tokens.background);
+        // panel-lib-gpui addition: titles and other inherited text follow the group's theme too.
+        let fg = group_theme(group, cx).map_or(cx.theme().foreground, |t| t.foreground);
         let transparent = group.active_panel().and_then(PanelHandle::of).is_some_and(|h| h.transparent(cx));
         let control = zoom_control(group, cx);
 
@@ -731,6 +733,7 @@ impl TabGroupRenderer for TabGroupSkin {
         // this. What is left is the background and the two actions.
         div()
             .id("tab-panel")
+            .text_color(fg)
             .when(!transparent, |this| this.bg(bg))
             // A collapsed group is a strip of tabs with no content, and the
             // actions act on content. The old dock gated them the same way.

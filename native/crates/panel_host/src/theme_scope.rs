@@ -3,7 +3,7 @@
 //! phase of the wrapped subtree (gpui_component::ScopedTheme).
 use crate::style::{Palette, on, shift};
 use gpui::{AnyElement, App, Hsla, px};
-use gpui_component::{ScopedTheme, Theme};
+use gpui_component::{Colorize as _, ScopedTheme, Theme, ThemeMode};
 
 pub struct ThemeScope;
 
@@ -83,8 +83,56 @@ fn apply(t: &mut Theme, p: &Palette) {
         t.shadow = false;
         t.flat_controls = true;
     }
+    // gpui-component 0.11 decides light/dark details (input and outline fills) from the mode, and buttons read their
+    // own colours, which a theme file would derive from the ones above; derive them the same way (theme/schema.rs).
+    t.mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    let k = &mut t.colors;
+    let clear = gpui::transparent_black();
+    k.button = if dark { k.input.mix_oklab(clear, 0.3) } else { k.background };
+    k.button_foreground = k.foreground;
+    k.button_hover = k.input.mix_oklab(clear, 0.5);
+    k.button_active = k.input.mix_oklab(clear, 0.7);
+    k.button_primary = k.primary;
+    k.button_primary_hover = k.primary_hover;
+    k.button_primary_active = k.primary_active;
+    k.button_primary_foreground = k.primary_foreground;
+    k.button_secondary = k.secondary;
+    k.button_secondary_hover = k.secondary_hover;
+    k.button_secondary_active = k.secondary_active;
+    k.button_secondary_foreground = k.secondary_foreground;
+    k.button_danger = k.danger.mix_oklab(clear, 0.2);
+    k.button_danger_hover = k.danger.mix_oklab(clear, 0.3);
+    k.button_danger_active = k.danger.mix_oklab(clear, 0.4);
+    k.button_danger_foreground = k.danger;
+    k.button_success = k.success.mix_oklab(clear, 0.2);
+    k.button_success_hover = k.success.mix_oklab(clear, 0.3);
+    k.button_success_active = k.success.mix_oklab(clear, 0.4);
+    k.button_success_foreground = k.success;
     t.font_family = p.font.into();
     t.mono_font_family = p.mono.into();
     t.radius = px((p.radius * 0.75).max(0.));
     t.radius_lg = px(p.radius);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ThemeSpec;
+    use crate::style::{Palette, parse_hex};
+
+    /// gpui-component 0.11 buttons read button_* colours and the mode; a mod's palette must reach them.
+    #[test]
+    fn palette_reaches_buttons_and_mode() {
+        let spec = ThemeSpec { surface: Some("#ffffff".into()), text: Some("#141414".into()), flat: true, ..Default::default() };
+        let accent = parse_hex("#E84E24").unwrap();
+        let p = Palette::from_spec(&spec, accent);
+        let mut t = Theme::default();
+        t.reconciled(|t| apply(t, &p));
+        assert!(!t.mode.is_dark());
+        assert_eq!(t.tokens.button_primary.color, p.accent_fill);
+        assert_eq!(t.button_primary_foreground, on(p.accent_fill));
+        assert_eq!(t.button_foreground, p.text);
+        assert_eq!(t.button_secondary_foreground, p.text);
+        assert_eq!(t.tokens.button.color, t.background);
+    }
 }
