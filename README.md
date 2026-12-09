@@ -161,6 +161,21 @@ See [docs/architecture.md](docs/architecture.md) for the design.
   the signed-in user's desktop session.
 * `cd native && cargo run -p panel_host --bin overlay_test -- /tmp` renders the host headless.
 
+## Diagnostics
+
+When the first panel is docked, the native host logs a plain memory-latency check to `latest.log` (and repeats it once
+after 3 seconds if the result changes):
+
+```text
+[panel-lib] memory latency: 105 ns per random access (normal)
+```
+
+If random memory access over a 16 MiB working set exceeds 250 ns per access, it logs `SLOW MEMORY MODE` to flag an
+environment slowdown (most commonly a virtual machine backing guest RAM with 4 KB host pages, where nested page walks
+make docked panels render ~5× slower than on bare metal). To check a machine outside Minecraft/JVM, build and run the
+standalone headless benchmark (`cd native && cargo build --release -p panel_host --bin dock_bench`, then run
+`dock_bench`), which prints a single `BENCH ... chase_ns=... mem=normal|SLOW` line and the same verdict.
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE). Bundled third-party code and fonts keep their own licences, listed in

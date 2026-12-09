@@ -60,6 +60,8 @@ pub struct Host {
     logged_dock_diag: bool,
     docked_since: Option<Instant>,
     logged_dock_3s_diag: bool,
+    /// Last slow-memory verdict logged via the plain `[panel-lib] memory latency:` line (None before first dock).
+    last_mem_slow: Option<bool>,
     /// Pre-allocated 4 MiB scratch buffer touched sequentially by `mcal_touch` (no malloc).
     cal_buf: Vec<u8>,
     /// Pre-allocated 16 MiB random single-cycle buffer (262,144 cache lines / 4,096 pages) for `mcal_chase`.
@@ -198,6 +200,7 @@ impl Host {
             logged_dock_diag: false,
             docked_since: None,
             logged_dock_3s_diag: false,
+            last_mem_slow: None,
             cal_buf: vec![0xA5u8; 4 * 1024 * 1024],
             chase_buf: make_chase_buf(),
         };
@@ -364,19 +367,20 @@ impl Host {
         self.last_sample
     }
 
-    /// Run CPU, allocator, sequential memory, and 16 MiB random pointer-chasing calibrations and format them
-    /// as a compact `diag[<tag>:mem]` summary line (shared between in-game logs and `dock_bench`).
-    pub fn format_mem_diag(&mut self, tag: &str) -> String {
+    /// Run CPU, allocator, sequential memory, and 16 MiB random pointer-chasing calibrations.
+    /// Returns `(diag_line, chase_ns_per_access)` (shared between in-game logs and `dock_bench`).
+    pub fn run_mem_diag(&mut self, tag: &str) -> (String, f32) {
         let (cal_ms, cal_mcycles) = cpu_calibration();
         let mcal_small = mem_small_alloc_calibration();
         let mcal_a1 = mem_alloc_calibration(0x33);
         let mcal_a2 = mem_alloc_calibration(0x55);
         let mcal_touch = mem_touch_calibration(&mut self.cal_buf);
         let mcal_chase = mem_chase_calibration(&self.chase_buf);
+        let chase_ns = mcal_chase.ms * 1_000_000. / CHASE_HOPS as f32;
         let mem = process_mem_info();
         let (heap_compat, heap_count) = process_heap_info();
         let (cpu, prio, pclass) = thread_sched_info();
-        format!(
+        let line = format!(
             "diag[{tag}:mem] alloc={} frames={} cpu={} prio={} pclass={:#x} heap_compat={} heaps={} cal={:.2}ms/{:.2}Mc mcal_small={:.2}ms/{:.2}Mc/pf={} mcal_a1={:.2}ms/{:.2}Mc/pf={} mcal_a2={:.2}ms/{:.2}Mc/pf={} mcal_touch={:.2}ms/{:.2}Mc/pf={} mcal_chase={:.2}ms/{:.2}Mc/pf={} pf_total={} ws={:.0}MB commit={:.0}MB",
             crate::alloc_stats::allocator_name(),
             self.frames,
@@ -405,7 +409,12 @@ impl Host {
             mem.page_faults,
             mem.working_set_mb,
             mem.pagefile_mb,
-        )
+        );
+        (line, chase_ns)
+    }
+
+    pub fn format_mem_diag(&mut self, tag: &str) -> String {
+        self.run_mem_diag(tag).0
     }
 
     fn any_docked(&self) -> bool {
@@ -468,8 +477,15 @@ impl Host {
             fonts,
             text_diag,
         );
-        let mem_line = self.format_mem_diag(tag);
+        let (mem_line, chase_ns) = self.run_mem_diag(tag);
         log::info!(target: "panel_host", "{mem_line}");
+        if tag == "on_dock" || tag == "dock_3s" {
+            let slow = is_slow_memory(chase_ns);
+            if tag == "on_dock" || self.last_mem_slow != Some(slow) {
+                self.last_mem_slow = Some(slow);
+                log::info!(target: "panel_host", "{}", format_memory_latency_verdict(chase_ns));
+            }
+        }
     }
 
     fn dispatch(&mut self, input: PlatformInput) -> bool {
@@ -1026,6 +1042,29 @@ fn make_chase_buf() -> Vec<u32> {
     buf
 }
 
+/// Random pointer-chase hop count across the 16 MiB buffer (used for ns/access calculation).
+pub const CHASE_HOPS: u32 = 32_768;
+
+/// Conservative threshold (ns per random 16 MiB access) above which memory latency is flagged as slow.
+/// Typical native DRAM / fast VM sits at ~60–150 ns (MacBook M2 Max ~105 ns, fast Windows VM ~131 ns);
+/// VM 4 KB nested page-walk slow mode measures ~260–1,500+ ns.
+pub const SLOW_MEMORY_NS_THRESHOLD: f32 = 250.0;
+
+pub fn is_slow_memory(chase_ns: f32) -> bool {
+    chase_ns >= SLOW_MEMORY_NS_THRESHOLD
+}
+
+/// Plain, player-readable memory-latency status line derived from `mcal_chase`.
+pub fn format_memory_latency_verdict(chase_ns: f32) -> String {
+    if is_slow_memory(chase_ns) {
+        format!(
+            "[panel-lib] memory latency: {chase_ns:.0} ns per random access - SLOW MEMORY MODE: this machine/VM is serving memory several times slower than normal, so docked panels will render slowly (about 5x). This is an environment issue (often a virtual machine), not a panel-lib bug."
+        )
+    } else {
+        format!("[panel-lib] memory latency: {chase_ns:.0} ns per random access (normal)")
+    }
+}
+
 /// Dependent random pointer-chasing over 16 MiB (32,768 hops across 4,096 pages, one load per 64 B cache line).
 /// Defeats hardware stride prefetching and exceeds L1/L2 dTLB to expose L3/DRAM/EPT/page-placement latency.
 fn mem_chase_calibration(buf: &[u32]) -> MemCal {
@@ -1033,7 +1072,7 @@ fn mem_chase_calibration(buf: &[u32]) -> MemCal {
     let c0 = thread_cycles();
     let pf0 = process_mem_info().page_faults;
     let mut idx = std::hint::black_box(0usize);
-    for _ in 0..32_768u32 {
+    for _ in 0..CHASE_HOPS {
         // SAFETY: make_chase_buf stores values < LINES, so idx * 16 < buf.len().
         idx = unsafe { *buf.get_unchecked(idx * 16) } as usize;
     }
@@ -1118,5 +1157,17 @@ mod tests {
             "expected cached charts to save significant allocs (console_only={console_only_kb:.1}KB vs chart_dirty={chart_dirty_kb:.1}KB)"
         );
         host.shutdown();
+    }
+
+    #[test]
+    fn memory_latency_verdict_threshold_and_text() {
+        assert!(!is_slow_memory(105.0));
+        assert!(!is_slow_memory(150.0));
+        assert!(is_slow_memory(250.0));
+        assert!(is_slow_memory(410.0));
+        let ok = format_memory_latency_verdict(95.0);
+        assert_eq!(ok, "[panel-lib] memory latency: 95 ns per random access (normal)");
+        let slow = format_memory_latency_verdict(410.0);
+        assert!(slow.starts_with("[panel-lib] memory latency: 410 ns per random access - SLOW MEMORY MODE:"));
     }
 }

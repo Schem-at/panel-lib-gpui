@@ -14,7 +14,10 @@ fn main() {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn main() -> anyhow::Result<()> {
     use gpui::{px, size};
-    use panel_host::{headless::Headless, host::Host};
+    use panel_host::{
+        headless::Headless,
+        host::{Host, format_memory_latency_verdict, is_slow_memory},
+    };
     use std::time::Instant;
 
     panel_host::logger::init();
@@ -106,7 +109,8 @@ fn main() -> anyhow::Result<()> {
     let wall_s = wall0.elapsed().as_secs_f32();
     let last = host.last_frame_sample();
 
-    println!("{}", host.format_mem_diag("bench_end"));
+    let (end_mem_line, chase_ns) = host.run_mem_diag("bench_end");
+    println!("{end_mem_line}");
 
     let f50 = percentile(&mut frame_ms, 0.50);
     let f90 = percentile(&mut frame_ms, 0.90);
@@ -121,11 +125,13 @@ fn main() -> anyhow::Result<()> {
     let akb50 = percentile(&mut alloc_kb, 0.50);
     let pf_mean = pf_sum as f32 / frames.max(1) as f32;
     let gl_err = gl.gl_error();
+    let mem_verdict = if is_slow_memory(chase_ns) { "SLOW" } else { "normal" };
 
     println!(
-        "BENCH frames={frames} wall={wall_s:.2}s vp={w:.0}x{h:.0}@{scale} tree_kb={tree_kb:.2} frame_p50={f50:.2} frame_p90={f90:.2} frame_p99={f99:.2} gpui_draw_p50={g50:.2} gpui_draw_p90={g90:.2} gl_p50={gl50:.2} parse_p50={p50:.2} mcycles_p50={mc50:.2} mcycles_p90={mc90:.2} allocs_p50={al50:.0} alloc_kb_p50={akb50:.1} pf_mean={pf_mean:.2} quads={} sprites={} paths={} path_tiles={} data_kb={:.1} gl_err=0x{gl_err:x}",
+        "BENCH frames={frames} wall={wall_s:.2}s vp={w:.0}x{h:.0}@{scale} tree_kb={tree_kb:.2} frame_p50={f50:.2} frame_p90={f90:.2} frame_p99={f99:.2} gpui_draw_p50={g50:.2} gpui_draw_p90={g90:.2} gl_p50={gl50:.2} parse_p50={p50:.2} mcycles_p50={mc50:.2} mcycles_p90={mc90:.2} allocs_p50={al50:.0} alloc_kb_p50={akb50:.1} pf_mean={pf_mean:.2} chase_ns={chase_ns:.0} mem={mem_verdict} quads={} sprites={} paths={} path_tiles={} data_kb={:.1} gl_err=0x{gl_err:x}",
         last.quads, last.sprites, last.paths, last.path_tiles, last.data_kb
     );
+    println!("{}", format_memory_latency_verdict(chase_ns));
 
     let dbg: serde_json::Value = serde_json::from_str(&host.debug_json())?;
     println!("profile_json {}", dbg["profile"]);
