@@ -8,33 +8,33 @@ use crate::{
 };
 use gpui::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, px,
+    Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, px,
     prelude::FluentBuilder as _,
 };
 use gpui_component::{
     IconName,
     button::Button,
-    dock::{DragPanel, Panel, PanelControl, PanelEvent, TabPanel},
+    dock::{BasePanel, DragPanel, Panel, PanelControl, PanelEvent, PanelId},
 };
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 
 /// (panel id, drop position) requests to float a docked panel; consumed by the overlay.
 pub type FloatQueue = Rc<RefCell<Vec<(String, Option<Point<Pixels>>)>>>;
+/// Dock panel ids (the panel entity's id) of the user panels, so a dropped tab can be named.
+pub type PanelIds = Rc<RefCell<HashMap<PanelId, String>>>;
 
 pub struct DockPanel {
     pub id: String,
     model: Entity<UiModel>,
     focus: FocusHandle,
     float_req: FloatQueue,
-    /// The tab group currently holding this panel (None once removed: closed, or about to float).
-    pub tab_panel: Option<WeakEntity<TabPanel>>,
     _obs: Subscription,
 }
 
 impl DockPanel {
     pub fn new(id: String, model: Entity<UiModel>, float_req: FloatQueue, cx: &mut Context<Self>) -> Self {
         let _obs = cx.observe(&model, |_, _, cx| cx.notify());
-        Self { id, model, focus: cx.focus_handle(), float_req, tab_panel: None, _obs }
+        Self { id, model, focus: cx.focus_handle(), float_req, _obs }
     }
 
     fn title_text(&self, cx: &App) -> SharedString {
@@ -49,17 +49,20 @@ impl Focusable for DockPanel {
     }
 }
 
-impl Panel for DockPanel {
+impl BasePanel for DockPanel {
     fn panel_name(&self) -> &'static str {
         "panellib.panel"
     }
+}
+
+impl Panel for DockPanel {
     fn tab_name(&self, cx: &App) -> Option<SharedString> {
         Some(self.title_text(cx))
     }
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.title_text(cx)
     }
-    fn zoomable(&self, _: &App) -> Option<PanelControl> {
+    fn zoom_control(&self, _: &App) -> Option<PanelControl> {
         Some(PanelControl::Menu)
     }
     fn inner_padding(&self, _: &App) -> bool {
@@ -83,12 +86,6 @@ impl Panel for DockPanel {
         let spec = tree.panels.iter().find(|p| p.id == self.id)?.theme.as_ref()?;
         let accent = tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
         Some(crate::theme_scope::theme_for(&crate::style::Palette::from_spec(spec, accent), cx))
-    }
-    fn on_added_to(&mut self, tab_panel: WeakEntity<TabPanel>, _: &mut Window, _: &mut Context<Self>) {
-        self.tab_panel = Some(tab_panel);
-    }
-    fn on_removed(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.tab_panel = None;
     }
 }
 
@@ -141,12 +138,13 @@ pub struct GamePanel {
     focus: FocusHandle,
     pub bounds: Rc<Cell<Bounds<Pixels>>>,
     float_req: FloatQueue,
+    ids: PanelIds,
     accent: Rc<Cell<gpui::Hsla>>,
 }
 
 impl GamePanel {
-    pub fn new(bounds: Rc<Cell<Bounds<Pixels>>>, float_req: FloatQueue, accent: Rc<Cell<gpui::Hsla>>, cx: &mut Context<Self>) -> Self {
-        Self { focus: cx.focus_handle(), bounds, float_req, accent }
+    pub fn new(bounds: Rc<Cell<Bounds<Pixels>>>, float_req: FloatQueue, ids: PanelIds, accent: Rc<Cell<gpui::Hsla>>, cx: &mut Context<Self>) -> Self {
+        Self { focus: cx.focus_handle(), bounds, float_req, ids, accent }
     }
 }
 
@@ -157,15 +155,24 @@ impl Focusable for GamePanel {
     }
 }
 
-impl Panel for GamePanel {
+impl BasePanel for GamePanel {
     fn panel_name(&self) -> &'static str {
         "panellib.game"
     }
     fn closable(&self, _: &App) -> bool {
         false
     }
-    fn zoomable(&self, _: &App) -> Option<PanelControl> {
+    fn zoomable(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl Panel for GamePanel {
+    fn zoom_control(&self, _: &App) -> Option<PanelControl> {
         None
+    }
+    fn title_bar(&self, _: &App) -> bool {
+        false
     }
     fn inner_padding(&self, _: &App) -> bool {
         false
@@ -176,15 +183,15 @@ impl Render for GamePanel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let b = self.bounds.clone();
         let q = self.float_req.clone();
+        let ids = self.ids.clone();
         let accent = self.accent.get();
         div()
             .id("game-area")
             .size_full()
             .relative()
             .drag_over::<DragPanel>(move |s, _, _, _| s.bg(accent.opacity(0.10)).border_2().border_color(accent.opacity(0.7)))
-            .on_drop(move |drag: &DragPanel, window, cx| {
-                if let Ok(p) = drag.panel.view().downcast::<DockPanel>() {
-                    let id = p.read(cx).id.clone();
+            .on_drop(move |drag: &DragPanel, window, _| {
+                if let Some(id) = ids.borrow().get(&drag.panel()).cloned() {
                     q.borrow_mut().push((id, Some(window.mouse_position())));
                     window.refresh();
                 }

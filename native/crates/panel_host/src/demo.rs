@@ -57,6 +57,7 @@ impl Render for DemoView {
                             .shadow(vec![BoxShadow {
                                 color: hsla(0., 0., 0., 0.6),
                                 offset: point(px(0.), px(6.)),
+                                inset: false,
                                 blur_radius: px(14.),
                                 spread_radius: px(0.),
                             }])

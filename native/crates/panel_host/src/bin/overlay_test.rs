@@ -36,7 +36,13 @@ fn main() -> anyhow::Result<()> {
     };
     frame(&mut host);
     gl.write_png(&format!("{out}/overlay_1_initial.png"))?;
-    println!("dbg1 {}", host.debug_json());
+    let dbg1 = host.debug_json();
+    println!("dbg1 {dbg1}");
+    // The panel's spawn position, so the clicks below follow it.
+    let v: serde_json::Value = serde_json::from_str(&dbg1)?;
+    let p0 = &v["positions"]["demo:main"];
+    let (x0, y0) = (p0[0].as_f64().unwrap_or(64.) as f32, p0[1].as_f64().unwrap_or(58.) as f32);
+    let (px0, py0) = (x0 + 300., y0 + 200.);
     for h in host.debug_hitboxes() { println!("  hitbox {h}"); }
 
     let mut fails = 0;
@@ -51,21 +57,22 @@ fn main() -> anyhow::Result<()> {
     check("toolbar captures", host.wants_mouse(600., 10.));
 
     // Drag the panel by its title bar.
-    host.mouse_move(150., 70.);
+    host.mouse_move(x0 + 86., y0 + 12.);
     host.mouse_button(0, true, 0);
     frame(&mut host);
-    host.mouse_move(450., 270.);
+    host.mouse_move(x0 + 386., y0 + 212.);
     frame(&mut host);
     host.mouse_button(0, false, 0);
     frame(&mut host);
     let dbg = host.debug_json();
     println!("dbg2 {dbg}");
-    check("drag moved panel to (348,254)", dbg.contains("\"demo:main\":[348.0,254.0]"));
+    let want = format!("\"demo:main\":[{:.1},{:.1}]", px0, py0);
+    check(&format!("drag moved panel by (300,200) {want}"), dbg.contains(&want));
     check("old panel spot now passes through", !host.wants_mouse(120., 70.));
     gl.write_png(&format!("{out}/overlay_2_dragged.png"))?;
 
     // Close button: right edge of the title bar.
-    host.mouse_move(348. + 320. - 20., 254. + 15.);
+    host.mouse_move(px0 + 320. - 13., py0 + 15.);
     frame(&mut host);
     host.mouse_button(0, true, 0);
     host.mouse_button(0, false, 0);
@@ -85,7 +92,7 @@ fn main() -> anyhow::Result<()> {
     gl.write_png(&format!("{out}/overlay_3_menu.png"))?;
     host.drain_events_json();
 
-    // Widgets inside the dragged panel (panel origin 348,254; offsets from the hitbox dump).
+    // Widgets inside the dragged panel (offsets from its origin).
     let click = |host: &mut Host, x: f32, y: f32| {
         host.mouse_move(x, y);
         frame(host);
@@ -93,16 +100,16 @@ fn main() -> anyhow::Result<()> {
         host.mouse_button(0, false, 0);
         frame(host);
     };
-    click(&mut host, 397., 366.);
+    click(&mut host, px0 + 44., py0 + 112.);
     let ev = host.drain_events_json().unwrap_or_default();
     println!("button events: {ev}");
     check("button click event", ev.contains("\"kind\":\"click\",\"id\":\"demo:main/inc\""));
-    click(&mut host, 364., 390.);
+    click(&mut host, px0 + 18., py0 + 137.);
     let ev = host.drain_events_json().unwrap_or_default();
     println!("checkbox events: {ev}");
     check("checkbox toggle event (false)", ev.contains("\"kind\":\"toggle\",\"id\":\"demo:main/flag\",\"value\":false"));
     check("keyboard not wanted before focusing input", !host.wants_keyboard());
-    click(&mut host, 459., 415.);
+    click(&mut host, px0 + 111., py0 + 162.);
     check("keyboard wanted after focusing input", host.wants_keyboard());
     for ch in ["h", "e", "l", "l", "o"] {
         host.text(ch);

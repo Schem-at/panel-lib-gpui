@@ -9,11 +9,12 @@ use crate::{
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, CursorStyle, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
-    ScrollWheelEvent, Size, TouchPhase, WindowBackgroundAppearance, WindowBounds, WindowOptions,
-    embedded::{EmbeddedApp, EmbeddedHost},
+    ScrollEvent, ScrollSource, Size, TouchPhase, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    
     point, px, size,
 };
 use gpui_component::{Root, Theme, ThemeMode};
+use gpui_embedded::{EmbeddedApp, EmbeddedHost};
 use std::{cell::RefCell, ffi::c_void, rc::Rc, time::{Duration, Instant}};
 
 struct HostServices;
@@ -273,11 +274,12 @@ impl Host {
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) -> bool {
-        self.dispatch(PlatformInput::ScrollWheel(ScrollWheelEvent {
+        self.dispatch(PlatformInput::Scroll(ScrollEvent {
             position: self.mouse,
             delta: ScrollDelta::Lines(point(dx, dy)),
             modifiers: self.modifiers,
             touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
         }))
     }
 
@@ -295,7 +297,7 @@ impl Host {
         if action == 0 {
             self.dispatch(PlatformInput::KeyUp(KeyUpEvent { keystroke }))
         } else {
-            self.dispatch(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: action == 2 }))
+            self.dispatch(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: action == 2, prefer_character_input: false }))
         }
     }
 
@@ -318,7 +320,7 @@ impl Host {
     /// UI surfaces (occluding hitboxes), drags in progress, and the dock area outside the game panel.
     pub fn wants_mouse(&self, x: f32, y: f32) -> bool {
         let p = point(px(x), px(y));
-        if self.app.blocks_mouse_at(self.window, p) {
+        if self.blocks_mouse_at(p) {
             return true;
         }
         let o = self.overlay.clone();
@@ -329,6 +331,15 @@ impl Host {
             }
             ov.any_docked() && y >= TOOLBAR_H && !ov.game_bounds.get().contains(&p)
         })
+    }
+
+    /// True when a UI surface (an occluding hitbox of the last frame) covers `p`: see [Overlay::probe].
+    fn blocks_mouse_at(&self, p: Point<Pixels>) -> bool {
+        let o = self.overlay.clone();
+        let probe = self.app.update(|cx| o.read(cx).probe.clone());
+        let Some(hitbox) = probe.borrow().clone() else { return false };
+        let w = self.window;
+        self.app.update(|cx| w.update(cx, |_, window, _| !hitbox.is_hovered_at(p, window)).unwrap_or(false))
     }
 
     pub fn wants_keyboard(&self) -> bool {
@@ -350,13 +361,16 @@ impl Host {
     pub fn blur(&mut self) {
         let w = self.window;
         self.app.update(|cx| {
-            let _ = w.update(cx, |_, window, _| window.blur());
+            let _ = w.update(cx, |_, window, cx| window.blur(cx));
         });
         self.pressed = None;
     }
 
+    /// Whether a UI surface covers (x, y): the probe hitbox's answer, for debugging the pass-through.
     pub fn debug_hitboxes(&self) -> Vec<String> {
-        self.app.debug_hitboxes(self.window).into_iter().map(|(id, b)| format!("{id:?} {b:?}")).collect()
+        let o = self.overlay.clone();
+        let probe = self.app.update(|cx| o.read(cx).probe.clone());
+        vec![format!("probe {:?}", probe.borrow().as_ref().map(|h| h.bounds))]
     }
 
     pub fn top_panel(&self) -> Option<String> {

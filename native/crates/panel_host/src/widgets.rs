@@ -110,7 +110,7 @@ pub fn rich(s: &str) -> AnyElement {
                 let trail = text.chars().rev().take_while(|c| c.is_whitespace()).count() as f32;
                 let body = text.trim().to_string();
                 div()
-                    .flex_shrink()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .when(lead > 0., |d| d.pl(rems(0.25 * lead)))
                     .when(trail > 0. && !body.is_empty(), |d| d.pr(rems(0.25 * trail)))
@@ -436,8 +436,15 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             let full = ctx.full(id);
             let opts = crate::model::InputOpts { multiline: *multiline, rows: rows.unwrap_or(4), masked: *masked };
             let state = ctx.model.update(cx, |m, cx| m.input(&full, value, placeholder, opts, window, cx));
-            let i = Input::new(&state).small().disabled(*disabled);
-            let i = if *multiline { i.h(px(rows.unwrap_or(4) as f32 * 18. + 12.)) } else { i };
+            let i = match &state {
+                crate::model::TextEntity::Line(s) => Input::new(s).small().disabled(*disabled).into_any_element(),
+                crate::model::TextEntity::Area(s) => gpui_component::input::Textarea::new(s)
+                    .small()
+                    .disabled(*disabled)
+                    .h(px(rows.unwrap_or(4) as f32 * 18. + 12.))
+                    .into_any_element(),
+            };
+            let _ = multiline;
             match (w, grow) {
                 (Some(w), _) => div().w(px(*w)).child(i).into_any_element(),
                 (None, true) => div().flex_1().min_w_0().child(i).into_any_element(),
@@ -460,7 +467,10 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             }
             let d = d
                 .child(
-                    canvas(|_, _, _| (), move |bounds, _, window, _| window.paint_gl_texture_fit(bounds, Corners::all(px(r)), tex, flip, opaque, cover))
+                    canvas(|_, _, _| (), move |bounds, _, window, _| {
+                        let image = gpui_embedded::host_texture_image(tex, flip, opaque, cover);
+                        let _ = window.paint_image(bounds, bounds, Corners::all(px(r)), image, 0, false);
+                    })
                         .absolute()
                         .size_full(),
                 )

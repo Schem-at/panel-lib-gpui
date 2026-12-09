@@ -1,5 +1,6 @@
 //! Headless smoke test (macOS): CGL core-profile context, offscreen FBO, render the demo view, write a PNG.
-use gpui::{AppContext as _, Bounds, Size, WindowBounds, WindowOptions, embedded::{EmbeddedApp, EmbeddedHost}, point, px};
+use gpui::{AppContext as _, Bounds, Size, WindowBounds, WindowOptions, point, px};
+use gpui_embedded::{EmbeddedApp, EmbeddedHost};
 use panel_host::{demo::DemoView, gl_loader::GlLoader};
 use std::{ffi::c_void, rc::Rc, time::Duration};
 

@@ -1,9 +1,10 @@
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, Axis, DefiniteLength, IntoElement,
-    ParentElement, RenderOnce, SharedString, Styled, Window,
+    AnyElement, App, Axis, DefiniteLength, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window, div, prelude::FluentBuilder as _, px, relative,
 };
+use gpui_base::LogicalStyledExt as _;
 
-use crate::{h_flex, text::Text, v_flex, ActiveTheme as _, AxisExt, Sizable, Size};
+use crate::{ActiveTheme as _, AxisExt, Sizable, Size, h_flex, text::Text, v_flex};
 
 /// A description list.
 #[derive(IntoElement)]
@@ -23,7 +24,7 @@ pub enum DescriptionItem {
         value: DescriptionText,
         span: usize,
     },
-    Divider,
+    Separator,
 }
 
 /// Text for the label or value in the [`DescriptionList`].
@@ -205,9 +206,9 @@ impl DescriptionList {
         self
     }
 
-    /// Add a divider to the list.
-    pub fn divider(mut self) -> Self {
-        self.items.push(DescriptionItem::Divider);
+    /// Add a separator to the list.
+    pub fn separator(mut self) -> Self {
+        self.items.push(DescriptionItem::Separator);
         self
     }
 
@@ -283,13 +284,14 @@ impl RenderOnce for DescriptionList {
             .gap(gap)
             .overflow_hidden()
             .when(self.bordered, |this| {
-                this.rounded(padding_x)
+                this.rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
             })
             .children(rows.into_iter().enumerate().map(|(ix, items)| {
                 let is_last = ix == rows_len - 1;
                 h_flex()
+                    .flex_row_dir(cx)
                     .when(self.bordered && !is_last, |this| {
                         this.border_b_1().border_color(cx.theme().border)
                     })
@@ -298,14 +300,15 @@ impl RenderOnce for DescriptionList {
                             let is_first_col = item_ix == 0;
 
                             match item {
-                                DescriptionItem::Item { label, value, .. } => {
+                                DescriptionItem::Item { label, value, span } => {
                                     let el = if self.layout.is_vertical() {
                                         v_flex()
                                     } else {
-                                        div().flex().flex_row().h_full()
+                                        div().flex_row_dir(cx).h_full()
                                     };
 
                                     el.flex_1()
+                                        .flex_basis(relative((span as f32) / (self.columns as f32)))
                                         .overflow_x_hidden()
                                         .child(
                                             div()
@@ -320,16 +323,16 @@ impl RenderOnce for DescriptionList {
                                                 .py(padding_y)
                                                 .when(self.bordered, |this| {
                                                     this.when(self.layout.is_horizontal(), |this| {
-                                                        this.border_r_1()
+                                                        this.border_e(px(1.), cx)
                                                             .when(!is_first_col, |this| {
-                                                                this.border_l_1()
+                                                                this.border_s(px(1.), cx)
                                                             })
                                                     })
                                                     .when(self.layout.is_vertical(), |this| {
                                                         this.border_b_1()
                                                     })
                                                     .border_color(cx.theme().border)
-                                                    .bg(cx.theme().description_list_label)
+                                                    .bg(cx.theme().tokens.description_list_label)
                                                 })
                                                 .map(|this| match label_width {
                                                     Some(label_width) => {
@@ -349,7 +352,7 @@ impl RenderOnce for DescriptionList {
                                         )
                                 }
                                 _ => div().h_2().w_full().when(self.bordered, |this| {
-                                    this.bg(cx.theme().description_list_label)
+                                    this.bg(cx.theme().tokens.description_list_label)
                                 }),
                             }
                         })

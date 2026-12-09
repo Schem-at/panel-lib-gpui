@@ -4,7 +4,7 @@
 use crate::protocol::{UiEvent, UiTree};
 use gpui::{AppContext as _, Context, Entity, ScrollHandle, Subscription, Window};
 use gpui_component::{
-    input::{InputEvent, InputState},
+    input::{InputEvent, InputState, TextareaState},
     slider::{SliderEvent, SliderState},
 };
 use std::{
@@ -14,10 +14,47 @@ use std::{
     time::Instant,
 };
 
+// Single-line and multi-line states share their API but not a nameable generic type, so these are macros.
+
+/// Replace a field's text when Kotlin sent a different value (not while it already shows that value).
+macro_rules! sync_value {
+    ($state:expr, $value:expr, $window:expr, $cx:expr) => {{
+        if $state.read($cx).value().as_ref() != $value {
+            let v = $value.to_string();
+            $state.update($cx, |s, cx| s.set_value(v, $window, cx));
+        }
+    }};
+}
+
+/// change / submit events of a text field.
+macro_rules! input_events {
+    ($id:expr, $ty:ty) => {{
+        let id: String = $id;
+        move |this: &mut UiModel, state: &Entity<$ty>, e: &InputEvent, _: &mut Window, cx: &mut Context<UiModel>| match e {
+            InputEvent::Change => {
+                let v = state.read(cx).value().to_string();
+                this.emit(UiEvent::new("change", id.clone()).with(v));
+            }
+            InputEvent::PressEnter { .. } => {
+                let v = state.read(cx).value().to_string();
+                this.emit(UiEvent::new("submit", id.clone()).with(v));
+            }
+            _ => {}
+        }
+    }};
+}
+
 pub type Events = Rc<RefCell<Vec<UiEvent>>>;
 
+/// A text field's state: single-line and multi-line fields are different gpui-component types.
+#[derive(Clone)]
+pub enum TextEntity {
+    Line(Entity<InputState>),
+    Area(Entity<TextareaState>),
+}
+
 struct InputSlot {
-    state: Entity<InputState>,
+    state: TextEntity,
     last_tree_value: String,
     _sub: Subscription,
 }
@@ -80,35 +117,27 @@ impl UiModel {
         self.events.borrow_mut().push(e);
     }
 
-    pub fn input(&mut self, full: &str, value: &str, placeholder: &str, opts: InputOpts, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    pub fn input(&mut self, full: &str, value: &str, placeholder: &str, opts: InputOpts, window: &mut Window, cx: &mut Context<Self>) -> TextEntity {
         if let Some(slot) = self.inputs.get_mut(full) {
             if slot.last_tree_value != value {
                 slot.last_tree_value = value.to_string();
-                if slot.state.read(cx).value().as_ref() != value {
-                    let v = value.to_string();
-                    slot.state.update(cx, |s, cx| s.set_value(v, window, cx));
+                match &slot.state {
+                    TextEntity::Line(s) => sync_value!(s, value, window, cx),
+                    TextEntity::Area(s) => sync_value!(s, value, window, cx),
                 }
             }
             return slot.state.clone();
         }
-        let (ph, v) = (placeholder.to_string(), value.to_string());
-        let state = cx.new(|cx| {
-            let s = InputState::new(window, cx).placeholder(ph).masked(opts.masked);
-            let s = if opts.multiline { s.multi_line(true).rows(opts.rows.max(2)) } else { s };
-            s.default_value(v)
-        });
-        let id = full.to_string();
-        let sub = cx.subscribe_in(&state, window, move |this: &mut UiModel, state: &Entity<InputState>, e: &InputEvent, _, cx| match e {
-            InputEvent::Change => {
-                let v = state.read(cx).value().to_string();
-                this.emit(UiEvent::new("change", id.clone()).with(v));
-            }
-            InputEvent::PressEnter { .. } => {
-                let v = state.read(cx).value().to_string();
-                this.emit(UiEvent::new("submit", id.clone()).with(v));
-            }
-            _ => {}
-        });
+        let (ph, v, id) = (placeholder.to_string(), value.to_string(), full.to_string());
+        let (state, sub) = if opts.multiline {
+            let s = cx.new(|cx| TextareaState::new(window, cx).placeholder(ph).rows(opts.rows.max(2)).default_value(v));
+            let sub = cx.subscribe_in(&s, window, input_events!(id, TextareaState));
+            (TextEntity::Area(s), sub)
+        } else {
+            let s = cx.new(|cx| InputState::new(window, cx).placeholder(ph).masked(opts.masked).default_value(v));
+            let sub = cx.subscribe_in(&s, window, input_events!(id, InputState));
+            (TextEntity::Line(s), sub)
+        };
         self.inputs.insert(full.to_string(), InputSlot { state: state.clone(), last_tree_value: value.to_string(), _sub: sub });
         state
     }
@@ -131,6 +160,7 @@ impl UiModel {
         let id = full.to_string();
         let sub = cx.subscribe_in(&state, window, move |this: &mut UiModel, _, e: &SliderEvent, _, _| match e {
             SliderEvent::Change(v) => this.emit(UiEvent::new("change", id.clone()).with(v.start() as f64)),
+            SliderEvent::Release(_) => {}
         });
         self.sliders.insert(full.to_string(), SliderSlot { state: state.clone(), range, last_tree_value: value, _sub: sub });
         // The thumb is placed from the bounds of the previous paint: draw once more so a new slider's thumb is right
@@ -154,7 +184,7 @@ impl UiModel {
     pub fn scroll_handle(&mut self, full: &str, bottom: bool) -> ScrollHandle {
         let handle = self.scrolls.entry(full.to_string()).or_insert_with(|| (ScrollHandle::new(), usize::MAX)).0.clone();
         if bottom && handle.bounds().size.height > gpui::px(0.) {
-            let max = f32::from(handle.max_offset().height);
+            let max = f32::from(handle.max_offset().y);
             let pos = -f32::from(handle.offset().y);
             let st = self.bottom.entry(full.to_string()).or_insert((true, max));
             if (max - st.1).abs() > 0.5 {
@@ -174,7 +204,10 @@ impl UiModel {
     /// Focus the text input [full]; false when it has not been rendered yet.
     pub fn focus_input(&self, full: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(slot) = self.inputs.get(full) else { return false };
-        slot.state.update(cx, |s, cx| s.focus(window, cx));
+        match &slot.state {
+            TextEntity::Line(s) => s.update(cx, |s, cx| s.focus(window, cx)),
+            TextEntity::Area(s) => s.update(cx, |s, cx| s.focus(window, cx)),
+        }
         true
     }
 

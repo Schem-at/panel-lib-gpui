@@ -1,5 +1,7 @@
 //! An element that renders its child under a different [Theme]: the global theme is swapped in for each phase of
 //! the child (layout, prepaint, paint), because components read it then, not when the element tree is built.
+//! panel-lib-gpui addition. gpui-base components read their own projection of the theme (gpui_base::Theme), so
+//! that global is swapped too.
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels,
     Window,
@@ -10,25 +12,30 @@ use super::Theme;
 pub struct ScopedTheme {
     child: AnyElement,
     theme: Theme,
+    base: gpui_base::Theme,
 }
 
 impl ScopedTheme {
     pub fn new(child: impl IntoElement, theme: Theme) -> Self {
-        Self { child: child.into_any_element(), theme }
+        let base = theme.base_theme();
+        Self { child: child.into_any_element(), theme, base }
+    }
+
+    /// Build the child under `theme` too (components also read the theme while the element tree is built).
+    pub fn build(theme: Theme, window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Window, &mut App) -> AnyElement) -> Self {
+        let base = theme.base_theme();
+        let mut s = Self { child: gpui::Empty.into_any_element(), theme, base };
+        s.child = s.with(cx, |_, cx| f(window, cx));
+        s
     }
 
     fn with<R>(&mut self, cx: &mut App, f: impl FnOnce(&mut AnyElement, &mut App) -> R) -> R {
         std::mem::swap(Theme::global_mut(cx), &mut self.theme);
+        std::mem::swap(gpui_base::Theme::global_mut(cx), &mut self.base);
         let r = f(&mut self.child, cx);
+        std::mem::swap(gpui_base::Theme::global_mut(cx), &mut self.base);
         std::mem::swap(Theme::global_mut(cx), &mut self.theme);
         r
-    }
-}
-
-impl IntoElement for ScopedTheme {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
     }
 }
 

@@ -3,27 +3,26 @@
 //! confirm modal. Placement of each panel (float / left / right / bottom) is owned here; Kotlin only
 //! says which panels are open and where they start.
 use crate::{
-    dock::{DockPanel, FloatQueue, GamePanel},
+    dock::{DockPanel, FloatQueue, GamePanel, PanelIds},
     model::UiModel,
     protocol::{Command, MenuSpec, ModalSpec, PanelSpec, UiEvent, UiTree},
     style::*,
     widgets::{Ctx, render_nodes},
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Axis, Bounds, Context, DispatchPhase, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, hsla, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    dock::{DockArea, DockEvent, DockItem, DockPlacement, PanelView},
+    dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PanelId, panel_handle},
 };
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::Arc,
 };
 
 pub const TOOLBAR_H: f32 = 30.;
@@ -81,6 +80,7 @@ pub struct Overlay {
     pub game_bounds: Rc<Cell<Bounds<Pixels>>>,
     accent_cell: Rc<Cell<Hsla>>,
     float_req: FloatQueue,
+    panel_ids: PanelIds,
     panels: HashMap<String, Entity<DockPanel>>,
     pub placement: HashMap<String, Place>,
     /// Where a panel was last, so re-opening it restores that.
@@ -95,6 +95,9 @@ pub struct Overlay {
     /// Recent commands with their outcome, for debug_json.
     pub cmd_log: Vec<String>,
     spawned: usize,
+    /// A full-window hitbox inserted before anything else each frame. Where an occluding hitbox (a UI surface)
+    /// covers a point, this one is not hovered there: that is how the host knows the game must not get the mouse.
+    pub probe: Rc<std::cell::RefCell<Option<gpui::Hitbox>>>,
     _subs: Vec<Subscription>,
 }
 
@@ -103,13 +106,11 @@ impl Overlay {
         let game_bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let float_req: FloatQueue = Rc::default();
         let accent_cell = Rc::new(Cell::new(c(0x5b8def)));
-        let dock_area = cx.new(|cx| {
-            let mut d = DockArea::new("panellib-dock", Some(1), window, cx);
-            d.set_toggle_button_visible(false, cx);
-            d
-        });
-        let game = cx.new(|cx| GamePanel::new(game_bounds.clone(), float_req.clone(), accent_cell.clone(), cx));
-        dock_area.update(cx, |d, cx| d.set_center(DockItem::panel(Arc::new(game)), window, cx));
+        let panel_ids: PanelIds = Rc::default();
+        let (dock_area, skin) = DockSkin::dock_area("panellib-dock", Some(1), window, cx);
+        skin.set_toggle_button_visible(false, cx);
+        let game = cx.new(|cx| GamePanel::new(game_bounds.clone(), float_req.clone(), panel_ids.clone(), accent_cell.clone(), cx));
+        dock_area.update(cx, |d, cx| d.set_center(DockLayout::tabs().panel_view(panel_handle(game), cx), window, cx));
         let subs = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&dock_area, |_, _, _: &DockEvent, cx| cx.notify()),
@@ -120,6 +121,7 @@ impl Overlay {
             game_bounds,
             accent_cell,
             float_req,
+            panel_ids,
             panels: HashMap::new(),
             placement: HashMap::new(),
             last_place: HashMap::new(),
@@ -131,6 +133,7 @@ impl Overlay {
             open_menu: None,
             cmd_log: Vec::new(),
             spawned: 0,
+            probe: Rc::default(),
             _subs: subs,
         }
     }
@@ -171,6 +174,7 @@ impl Overlay {
         let (model, q) = (self.model.clone(), self.float_req.clone());
         let id_s = id.to_string();
         let e = cx.new(|cx| DockPanel::new(id_s, model, q, cx));
+        self.panel_ids.borrow_mut().insert(PanelId::from(e.entity_id()), id.to_string());
         self.panels.insert(id.to_string(), e.clone());
         e
     }
@@ -201,42 +205,44 @@ impl Overlay {
         self.cleanup_docks(window, cx);
     }
 
-    /// Take a panel out of whatever tab group holds it.
+    /// Take a panel out of whatever dock holds it.
     fn detach(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.panels.get(id).cloned() else { return };
-        let tab = panel.read(cx).tab_panel.as_ref().and_then(|w| w.upgrade());
-        if let Some(tab) = tab {
-            let view: Arc<dyn PanelView> = Arc::new(panel);
-            tab.update(cx, |t, cx| t.remove_panel(view, window, cx));
-        }
+        self.dock_area.update(cx, |d, cx| d.remove_panel(panel, window, cx));
+    }
+
+    /// The ids of the user panels in a dock (the tree is the dock's source of truth).
+    fn dock_panel_ids(&self, side: DockPlacement, cx: &App) -> Vec<String> {
+        let ids = self.panel_ids.borrow();
+        self.dock_area.read(cx).layout(side).map_or_else(Vec::new, |t| t.panels().filter_map(|p| ids.get(&p).cloned()).collect())
     }
 
     fn cleanup_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for side in SIDES {
-            let empty = {
-                let d = self.dock_area.read(cx);
-                d.has_dock(side) && d.dock_panels(side, cx).is_empty()
-            };
+            let empty = self.dock_area.read(cx).has_dock(side) && self.dock_panel_ids(side, cx).is_empty();
             if empty {
-                self.dock_area.update(cx, |d, cx| d.clear_dock(side, window, cx));
+                self.dock_area.update(cx, |d, cx| d.remove_dock(side, window, cx));
             }
         }
     }
 
-    fn new_dock(&mut self, side: DockPlacement, groups: Vec<Vec<Arc<dyn PanelView>>>, size: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
-        let weak = self.dock_area.downgrade();
-        let axis = if side == DockPlacement::Bottom { Axis::Horizontal } else { Axis::Vertical };
-        let items: Vec<DockItem> = groups.into_iter().filter(|g| !g.is_empty()).map(|g| DockItem::tabs(g, &weak, window, cx)).collect();
-        if items.is_empty() {
+    fn new_dock(&mut self, side: DockPlacement, groups: Vec<Vec<Entity<DockPanel>>>, size: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
+        let groups: Vec<Vec<Entity<DockPanel>>> = groups.into_iter().filter(|g| !g.is_empty()).collect();
+        if groups.is_empty() {
             return;
         }
-        let item = DockItem::split(axis, items, &weak, window, cx);
-        let size = Some(px(size.unwrap_or(if side == DockPlacement::Bottom { 230. } else { 320. })));
-        self.dock_area.update(cx, |d, cx| match side {
-            DockPlacement::Left => d.set_left_dock(item, size, true, window, cx),
-            DockPlacement::Right => d.set_right_dock(item, size, true, window, cx),
-            DockPlacement::Bottom => d.set_bottom_dock(item, size, true, window, cx),
-            DockPlacement::Center => {}
+        let mut layout = if side == DockPlacement::Bottom { DockLayout::h_split() } else { DockLayout::v_split() };
+        for g in groups {
+            let mut tabs = DockLayout::tabs();
+            for p in g {
+                tabs = tabs.panel_view(panel_handle(p), cx);
+            }
+            layout = layout.child(tabs, None);
+        }
+        let size = px(size.unwrap_or(if side == DockPlacement::Bottom { 230. } else { 320. }));
+        self.dock_area.update(cx, |d, cx| {
+            d.set_dock(side, layout, window, cx);
+            d.set_dock_size(side, size, window, cx);
         });
     }
 
@@ -269,16 +275,11 @@ impl Overlay {
             }
             Some(side) => {
                 let panel = self.panel_entity(id, cx);
-                let view: Arc<dyn PanelView> = Arc::new(panel);
-                let tab = self.dock_area.read(cx).dock_tab_panel(side, cx);
-                match tab {
-                    Some(tab) => tab.update(cx, |t, cx| t.add_panel(view, window, cx)),
-                    None => {
-                        if self.dock_area.read(cx).has_dock(side) {
-                            self.dock_area.update(cx, |d, cx| d.clear_dock(side, window, cx));
-                        }
-                        self.new_dock(side, vec![vec![view]], None, window, cx);
-                    }
+                if self.dock_area.read(cx).has_dock(side) {
+                    // Joins the dock's first tab group.
+                    self.dock_area.update(cx, |d, cx| d.add_panel_view(panel_handle(panel), side, None, window, cx));
+                } else {
+                    self.new_dock(side, vec![vec![panel]], None, window, cx);
                 }
                 self.order.retain(|x| x != id);
             }
@@ -291,12 +292,9 @@ impl Overlay {
     /// The side each docked panel is really in now (the user may have dragged it between docks).
     fn actual_sides(&self, cx: &App) -> HashMap<String, Place> {
         let mut out = HashMap::new();
-        let d = self.dock_area.read(cx);
         for side in SIDES {
-            for v in d.dock_panels(side, cx) {
-                if let Ok(p) = v.view().downcast::<DockPanel>() {
-                    out.insert(p.read(cx).id.clone(), Place::from_dock(side));
-                }
+            for id in self.dock_panel_ids(side, cx) {
+                out.insert(id, Place::from_dock(side));
             }
         }
         out
@@ -334,7 +332,7 @@ impl Overlay {
                 }
                 for side in SIDES {
                     if self.dock_area.read(cx).has_dock(side) {
-                        self.dock_area.update(cx, |d, cx| d.clear_dock(side, window, cx));
+                        self.dock_area.update(cx, |d, cx| d.remove_dock(side, window, cx));
                     }
                 }
                 let mut placed: HashSet<String> = HashSet::new();
@@ -344,8 +342,7 @@ impl Overlay {
                         let mut gv = Vec::new();
                         for id in g {
                             if placed.insert(id.clone()) {
-                                let e = self.panel_entity(&id, cx);
-                                gv.push(Arc::new(e) as Arc<dyn PanelView>);
+                                gv.push(self.panel_entity(&id, cx));
                                 self.placement.insert(id.clone(), Place::from_dock(side));
                                 self.last_place.insert(id.clone(), Place::from_dock(side));
                                 self.order.retain(|x| x != &id);
@@ -374,7 +371,7 @@ impl Overlay {
                 Some(if ok { "ok" } else { "missing" }.into())
             }
             Command::Blur => {
-                window.blur();
+                window.blur(cx);
                 None
             }
             Command::Export => {
@@ -411,8 +408,8 @@ impl Overlay {
             .iter()
             .filter(|s| d.has_dock(**s))
             .map(|s| {
-                let ids: Vec<String> = d.dock_panels(*s, cx).iter().filter_map(|v| v.view().downcast::<DockPanel>().ok()).map(|p| p.read(cx).id.clone()).collect();
-                (Place::from_dock(*s).name().to_string(), serde_json::json!({"panels": ids, "size": d.dock_size(*s, cx).map(f32::from)}))
+                let ids = self.dock_panel_ids(*s, cx);
+                (Place::from_dock(*s).name().to_string(), serde_json::json!({"panels": ids, "size": d.dock_size(*s).map(f32::from)}))
             })
             .collect();
         let g = self.game_bounds.get();
@@ -817,11 +814,12 @@ impl Render for Overlay {
                 self.place(&id, Place::Float, at, window, cx);
             }
         }
-        // Docked panels the user closed from their tab (no longer in any tab group).
+        // Docked panels the user closed from their tab (no longer in any dock).
+        let sides = self.actual_sides(cx);
         let closed: Vec<String> = self
             .placement
             .iter()
-            .filter(|(id, p)| **p != Place::Float && self.panels.get(*id).is_none_or(|e| e.read(cx).tab_panel.is_none()))
+            .filter(|(id, p)| **p != Place::Float && !sides.contains_key(*id))
             .map(|(id, _)| id.clone())
             .collect();
         for id in closed {
@@ -855,11 +853,20 @@ impl Render for Overlay {
         let modal = tree.modal.as_ref().map(|m| self.render_modal(m, accent, cx));
         let guide = self.render_guide(accent, viewport);
         let entity = cx.entity();
+        let probe = self.probe.clone();
         div()
             .size_full()
             .relative()
             .text_color(text())
             .text_size(px(13.))
+            .child(
+                canvas(
+                    |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                    move |_, hitbox, _, _| *probe.borrow_mut() = Some(hitbox),
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(div().absolute().top(px(TOOLBAR_H)).left_0().w_full().h(viewport.height - px(TOOLBAR_H)).child(self.dock_area.clone()))
             .child(toolbar)
             .children(floating)
