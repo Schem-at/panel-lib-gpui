@@ -9,14 +9,50 @@ use jni::{
 };
 use std::{cell::RefCell, ffi::c_void, panic::AssertUnwindSafe};
 
+#[derive(Default)]
+struct Pending {
+    tree: Option<String>,
+    commands: Vec<String>,
+}
+
+impl Pending {
+    fn set_tree(&mut self, json: String) {
+        self.tree = Some(json);
+    }
+
+    /// Queue fire-and-forget commands issued before Host::new; skip synchronous queries (export/focus, which
+    /// callers retry or expect an immediate answer from).
+    fn push_command(&mut self, json: String) {
+        if let Ok(cmd) = serde_json::from_str::<crate::protocol::Command>(&json)
+            && matches!(cmd, crate::protocol::Command::Export | crate::protocol::Command::Focus { .. })
+        {
+            return;
+        }
+        self.commands.push(json);
+    }
+
+    fn apply(self, host: &mut Host) {
+        if let Some(tree) = self.tree
+            && let Err(e) = host.set_tree_json(&tree)
+        {
+            log::error!(target: "panel_host", "bad queued UI tree: {e}");
+        }
+        for cmd in self.commands {
+            if let Err(e) = host.command_json(&cmd) {
+                log::error!(target: "panel_host", "bad queued command: {e}");
+            }
+        }
+    }
+}
+
 enum State {
-    Uninit,
+    Uninit(Pending),
     Ready(Box<Host>),
     Failed,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State::Uninit) };
+    static STATE: RefCell<State> = const { RefCell::new(State::Uninit(Pending { tree: None, commands: Vec::new() })) };
 }
 
 fn guard<R>(default: R, f: impl FnOnce() -> R) -> R {
@@ -70,10 +106,17 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_frame(_env: 
 fn frame(w: f32, h: f32, scale: f32) -> bool {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        if matches!(*s, State::Uninit) {
+        if matches!(*s, State::Uninit(_)) {
+            let pending = match std::mem::replace(&mut *s, State::Failed) {
+                State::Uninit(p) => p,
+                _ => unreachable!(),
+            };
             let made = GlLoader::new().and_then(|loader| unsafe { Host::new(&mut |n| loader.load(n), size(px(w), px(h)), scale) });
             *s = match made {
-                Ok(h) => State::Ready(Box::new(h)),
+                Ok(mut h) => {
+                    pending.apply(&mut h);
+                    State::Ready(Box::new(h))
+                }
                 Err(e) => {
                     log::error!(target: "panel_host", "overlay init failed: {e:#}");
                     State::Failed
@@ -166,10 +209,16 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_setGlProcAdd
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_setTree(mut env: JNIEnv, _c: JClass, json: JString) {
     let Some(json) = jstr(&mut env, &json) else { return };
-    with_host((), |h| {
-        if let Err(e) = h.set_tree_json(&json) {
-            log::error!(target: "panel_host", "bad UI tree: {e}");
-        }
+    guard((), || {
+        STATE.with(|s| match &mut *s.borrow_mut() {
+            State::Uninit(p) => p.set_tree(json),
+            State::Ready(h) => {
+                if let Err(e) = h.set_tree_json(&json) {
+                    log::error!(target: "panel_host", "bad UI tree: {e}");
+                }
+            }
+            State::Failed => {}
+        })
     })
 }
 
@@ -236,7 +285,7 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_debug(mut en
     let s = guard(None, || {
         STATE.with(|s| match &*s.borrow() {
             State::Ready(h) => Some(h.debug_json()),
-            State::Uninit => Some("{\"state\":\"uninit\"}".into()),
+            State::Uninit(_) => Some("{\"state\":\"uninit\"}".into()),
             State::Failed => Some("{\"state\":\"failed\"}".into()),
         })
     });
@@ -257,12 +306,21 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_shutdown(_en
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_command(mut env: JNIEnv, _c: JClass, json: JString) -> jstring {
     let Some(json) = jstr(&mut env, &json) else { return std::ptr::null_mut() };
-    let s = with_host(None, |h| match h.command_json(&json) {
-        Ok(r) => r,
-        Err(e) => {
-            log::error!(target: "panel_host", "bad command: {e}");
-            None
-        }
+    let s = guard(None, || {
+        STATE.with(|s| match &mut *s.borrow_mut() {
+            State::Uninit(p) => {
+                p.push_command(json);
+                None
+            }
+            State::Ready(h) => match h.command_json(&json) {
+                Ok(r) => r,
+                Err(e) => {
+                    log::error!(target: "panel_host", "bad command: {e}");
+                    None
+                }
+            },
+            State::Failed => None,
+        })
     });
     to_jstring(&mut env, s)
 }
@@ -391,4 +449,37 @@ extern "system" fn native_remove_image(mut env: JNIEnv, _c: JClass, key: JString
         }
         removed
     }))
+}
+
+/// Exposed for headless tests: queue a tree / command into the pre-init buffer (as JNI does before the first
+/// frame) and replay it into a freshly created `Host`.
+pub fn replay_preinit_into(host: &mut Host, tree: Option<String>, commands: Vec<String>) {
+    let mut p = Pending::default();
+    if let Some(t) = tree {
+        p.set_tree(t);
+    }
+    for c in commands {
+        p.push_command(c);
+    }
+    p.apply(host);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pending;
+
+    #[test]
+    fn preinit_queue_preserves_order_and_skips_sync_queries() {
+        let mut p = Pending::default();
+        p.set_tree("{\"first\":1}".into());
+        p.set_tree("{\"second\":2}".into());
+        p.push_command(r#"{"op":"layout","left":[["a:1"]]}"#.into());
+        p.push_command(r#"{"op":"focus","id":"a:1/x"}"#.into());
+        p.push_command(r#"{"op":"export"}"#.into());
+        p.push_command(r#"{"op":"activate","panel":"a:1"}"#.into());
+        assert_eq!(p.tree.as_deref(), Some("{\"second\":2}"));
+        assert_eq!(p.commands.len(), 2);
+        assert!(p.commands[0].contains("\"layout\""));
+        assert!(p.commands[1].contains("\"activate\""));
+    }
 }

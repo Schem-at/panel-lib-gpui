@@ -299,8 +299,32 @@ fn main() -> anyhow::Result<()> {
     check(&format!("activate raised floating panel demo:a (top={top_float})"), top_float == "demo:a");
 
     println!("dbg3 {dbg}");
+    host.shutdown();
+
+    // Fresh Host: pre-first-frame layout + activate queued before the first frame must take effect on frame 0.
+    let mut host2 = unsafe { Host::new(&mut |s| gl.loader.load(s), size(px(w), px(h)), scale)? };
+    let preinit_tree = r##"{"accent":"#5b8def","menus":[],"panels":[
+        {"id":"pre:a","title":"Pre A","w":260,"h":200,"body":[{"t":"text","s":"A"}]},
+        {"id":"pre:b","title":"Pre B","w":260,"h":200,"body":[{"t":"text","s":"B"}]}]}"##;
+    panel_host::jni_api::replay_preinit_into(
+        &mut host2,
+        Some(preinit_tree.to_string()),
+        vec![
+            r#"{"op":"layout","right":[["pre:a","pre:b"]],"sizes":{"right":340}}"#.into(),
+            r#"{"op":"activate","panel":"pre:b"}"#.into(),
+        ],
+    );
+    host2.frame(w, h, scale);
+    let pre_dbg: serde_json::Value = serde_json::from_str(&host2.debug_json())?;
+    let pre_size = pre_dbg["dock"]["docks"]["right"]["size"].as_f64().unwrap_or(0.);
+    let pre_active = pre_dbg["dock"]["docks"]["right"]["active"][0].as_str().unwrap_or("").to_string();
+    check(
+        &format!("pre-first-frame layout + activate took effect (right size={pre_size:.1}, active={pre_active})"),
+        (pre_size - 340.).abs() < 0.5 && pre_active == "pre:b",
+    );
+    host2.shutdown();
+
     println!("glError 0x{:x}", gl.gl_error());
     println!("RESULT {}", if fails == 0 { "ALL PASS" } else { "FAILURES" });
-    host.shutdown();
     Ok(())
 }
