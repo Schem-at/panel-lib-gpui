@@ -17,6 +17,10 @@ object DemoState {
     @JvmField var nativeEvents = 0
     /** The colour picked in the example extended host's swatches (native/examples/extended_host), if it is loaded. */
     @JvmField var nativePick = ""
+    /** flow.code test panel (with an extended host that has it, e.g. the connector's): last saved source, dirty flag. */
+    @JvmField var scriptSaved = ""
+    @JvmField var scriptDirty = false
+    @JvmField var scriptRuns = 0
 }
 
 /** Built-in demo consumer of the API: exercises every widget, menus, modal, two panels. */
@@ -68,6 +72,23 @@ class DemoPanels : PanelLibGpuiEntrypoint {
             }
             keyValue("Events from the view", "${s.nativeEvents} (count ${s.nativeCount})")
             text("Host kinds: " + api.nativeViewKinds().sorted().joinToString(), dim = true)
+        }
+        // FlowNodes' code editor, when the loaded host has it (the connector's extended host).
+        mod.panel("script", "Script editor", 520f, 420f) {
+            if ("flow.code" !in api.nativeViewKinds()) {
+                text("This host has no flow.code view.", dim = true)
+                return@panel
+            }
+            val doc = mapOf("id" to "demo/pillar.ts", "title" to "pillar.ts", "source" to "// demo script\nconst h = 5;\n")
+            nativeView("code", "flow.code", mapOf("doc" to doc, "run" to mapOf("state" to if (s.scriptRuns > 0) "ok" else "idle",
+                "message" to "ran ${s.scriptRuns}x"))) { name, data ->
+                val m = data as? Map<*, *>
+                when (name) {
+                    "change" -> s.scriptDirty = m?.get("dirty") == true
+                    "save" -> { s.scriptSaved = m?.get("source") as? String ?: ""; s.scriptDirty = false }
+                    "run" -> s.scriptRuns++
+                }
+            }
         }
         mod.menuSeparator()
         mod.menuItem("Reset counter") { s.counter = 0 }

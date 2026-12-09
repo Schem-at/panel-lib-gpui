@@ -157,6 +157,8 @@ object Compat {
     @JvmStatic fun mods(m: Int): Int = SdlKeys.modsToGlfw(m)
     /** A GLFW key code as this version's InputConstants key code (for key binding defaults). */
     @JvmStatic fun nativeKey(glfwKey: Int): Int = SdlKeys.fromGlfw(glfwKey)
+    /** GLFW modifier bits as this version's KeyEvent modifiers (the dev driver's chords). */
+    @JvmStatic fun nativeMods(glfwMods: Int): Int = SdlKeys.modsFromGlfw(glfwMods)
     *///?} else {
     @JvmStatic fun key(k: Int): Int = k
     @JvmStatic fun action(a: Int): Int = a
@@ -164,6 +166,8 @@ object Compat {
     @JvmStatic fun mods(m: Int): Int = m
     /** A GLFW key code as this version's InputConstants key code (for key binding defaults). */
     @JvmStatic fun nativeKey(glfwKey: Int): Int = glfwKey
+    /** GLFW modifier bits as this version's KeyEvent modifiers (the dev driver's chords). */
+    @JvmStatic fun nativeMods(glfwMods: Int): Int = glfwMods
     //?}
 }
 
@@ -205,6 +209,18 @@ internal object SdlKeys {
         if (m and 0x0c00 != 0) r = r or 0x08   // Super (Cmd)
         if (m and 0x2000 != 0) r = r or 0x10   // Caps lock
         if (m and 0x1000 != 0) r = r or 0x20   // Num lock
+        return r
+    }
+
+    /** The left-hand SDL_Keymod bit for each GLFW modifier bit. */
+    fun modsFromGlfw(m: Int): Int {
+        var r = 0
+        if (m and 0x01 != 0) r = r or 0x0001
+        if (m and 0x02 != 0) r = r or 0x0040
+        if (m and 0x04 != 0) r = r or 0x0100
+        if (m and 0x08 != 0) r = r or 0x0400
+        if (m and 0x10 != 0) r = r or 0x2000
+        if (m and 0x20 != 0) r = r or 0x1000
         return r
     }
 }

@@ -180,6 +180,11 @@ internal object DevDriver {
         val arg = line.substringAfter(' ', "")
         when (cmd) {
             "key" -> { key(arg.trim().toInt(), Compat.PRESS); key(arg.trim().toInt(), Compat.RELEASE) }
+            // "chord <glfw key> <GLFW modifier bits>", e.g. "chord 83 2" = Ctrl+S.
+            "chord" -> {
+                val (k, m) = arg.trim().split(Regex("\\s+")).map { it.toInt() }
+                key(k, Compat.PRESS, m); key(k, Compat.RELEASE, m)
+            }
             "text" -> arg.codePoints().forEach(::char)
             "click" -> {
                 val (x, y) = arg.trim().split(Regex("\\s+")).map { it.toDouble() }
@@ -249,7 +254,8 @@ internal object DevDriver {
         return "{\"fps\":" + mc.fps + ",\"renderer\":" + Json.write(Compat.rendererName()) +
             ",\"overlay\":" + PanelLibGpui.debugState() + ",\"demo\":{\"counter\":" + d.counter +
             ",\"name\":" + Json.write(d.name) + ",\"submitted\":" + Json.write(d.submitted) + ",\"nativeCount\":" + d.nativeCount +
-            ",\"nativeEvents\":" + d.nativeEvents + ",\"nativePick\":" + Json.write(d.nativePick) + "}}"
+            ",\"nativeEvents\":" + d.nativeEvents + ",\"nativePick\":" + Json.write(d.nativePick) +
+            ",\"scriptSaved\":" + Json.write(d.scriptSaved) + ",\"scriptDirty\":" + d.scriptDirty + ",\"scriptRuns\":" + d.scriptRuns + "}}"
     }
 
     /** Clicks the first button on the open screen whose label contains [label]. */
@@ -273,14 +279,14 @@ internal object DevDriver {
     private val D = java.lang.Double.TYPE
 
     /** glfwKey and action in GLFW numbering; converted to this version's numbering like real input would be. */
-    private fun key(glfwKey: Int, action: Int) {
+    private fun key(glfwKey: Int, action: Int, mods: Int = 0) {
         val code = Compat.nativeKey(glfwKey)
         //? if >=1.21.9 {
         method(KeyboardHandler::class.java, "keyPress", J, I, KeyEvent::class.java)
-            .invoke(mc.keyboardHandler, Compat.windowHandle(), action, KeyEvent(code, 0, 0))
+            .invoke(mc.keyboardHandler, Compat.windowHandle(), action, KeyEvent(code, 0, Compat.nativeMods(mods)))
         //?} else {
         /*method(KeyboardHandler::class.java, "keyPress", J, I, I, I, I)
-            .invoke(mc.keyboardHandler, Compat.windowHandle(), code, 0, action, 0)
+            .invoke(mc.keyboardHandler, Compat.windowHandle(), code, 0, action, Compat.nativeMods(mods))
         *///?}
     }
 

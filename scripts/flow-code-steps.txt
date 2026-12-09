@@ -1,0 +1,23 @@
+# flow.code (FlowNodes' code editor) in the demo's Script editor panel; needs an extended host that has it:
+# -Dpanellib.gpui.nativeHost=<connector native/panel-host build>. Click into the editor, type at the end, save with
+# Ctrl+S, run with Ctrl+Enter.
+key 74
+1000
+place demo:script 16 40
+open demo:script
+2500
+shot {out}/{v}-script-1.png
+click 300 200
+600
+chord 269 2
+300
+key 257
+text const edited = true;
+600
+shot {out}/{v}-script-2-typed.png
+chord 83 2
+800
+chord 257 2
+1000
+shot {out}/{v}-script-3-saved.png
+state
