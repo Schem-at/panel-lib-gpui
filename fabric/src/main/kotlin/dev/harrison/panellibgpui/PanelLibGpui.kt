@@ -37,6 +37,12 @@ object PanelLibGpui : ClientModInitializer {
      * place of panel-lib's host. Only one per game: with several, none loads and panel-lib's own host is used.
      */
     private fun loadExtendedHost() {
+        // Dev and tests: an extended host file to load, through the same ABI handshake.
+        System.getProperty("panellib.gpui.nativeHost")?.let { p ->
+            if (Native.loadExtended(java.nio.file.Path.of(p), "dev")) LOG.info("using native host {}", p)
+            else LOG.error("native host {} refused ({}); using panel-lib's own", p, Native.extendedError())
+            return
+        }
         val hosts = FabricLoader.getInstance().allMods.mapNotNull { m ->
             val v = m.metadata.getCustomValue(NATIVE_HOST_KEY) ?: return@mapNotNull null
             if (v.type != net.fabricmc.loader.api.metadata.CustomValue.CvType.STRING) null else m to v.asString

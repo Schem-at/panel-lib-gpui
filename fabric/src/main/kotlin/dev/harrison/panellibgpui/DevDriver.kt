@@ -249,7 +249,7 @@ internal object DevDriver {
         return "{\"fps\":" + mc.fps + ",\"renderer\":" + Json.write(Compat.rendererName()) +
             ",\"overlay\":" + PanelLibGpui.debugState() + ",\"demo\":{\"counter\":" + d.counter +
             ",\"name\":" + Json.write(d.name) + ",\"submitted\":" + Json.write(d.submitted) + ",\"nativeCount\":" + d.nativeCount +
-            ",\"nativeEvents\":" + d.nativeEvents + "}}"
+            ",\"nativeEvents\":" + d.nativeEvents + ",\"nativePick\":" + Json.write(d.nativePick) + "}}"
     }
 
     /** Clicks the first button on the open screen whose label contains [label]. */

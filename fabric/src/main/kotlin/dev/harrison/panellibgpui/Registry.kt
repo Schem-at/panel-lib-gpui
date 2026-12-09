@@ -214,9 +214,11 @@ internal object Registry : PanelLibGpuiApi {
         else -> v.asString
     }
 
-    override fun nativeViewKinds(): Set<String> =
-        if (!Native.isLoaded()) emptySet()
-        else runCatching { JsonParser.parseString(Native.nativeViewKinds() ?: "[]").asJsonArray.map { it.asString }.toSet() }.getOrDefault(emptySet())
+    private var kinds: Set<String>? = null
+    /** Fixed once the library is loaded (hosts register their kinds before the first frame). */
+    override fun nativeViewKinds(): Set<String> = kinds ?: if (!Native.isLoaded()) emptySet() else
+        runCatching { JsonParser.parseString(Native.nativeViewKinds() ?: "[]").asJsonArray.map { it.asString }.toSet() }
+            .getOrDefault(emptySet()).also { kinds = it }
 
     fun dispatch(json: String) {
         val arr = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return

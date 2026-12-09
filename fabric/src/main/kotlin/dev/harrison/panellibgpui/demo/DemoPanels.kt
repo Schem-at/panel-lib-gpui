@@ -15,6 +15,8 @@ object DemoState {
     /** Last count and event the native sample view reported (smoke checks read these through state). */
     @JvmField var nativeCount = 0
     @JvmField var nativeEvents = 0
+    /** The colour picked in the example extended host's swatches (native/examples/extended_host), if it is loaded. */
+    @JvmField var nativePick = ""
 }
 
 /** Built-in demo consumer of the API: exercises every widget, menus, modal, two panels. */
@@ -55,6 +57,11 @@ class DemoPanels : PanelLibGpuiEntrypoint {
         // The native view slot with panel-lib's built-in sample view (Up/Down/Enter/Escape once it has focus).
         mod.panel("native", "Native view", 320f, 260f) {
             text("A gpui view of the host's own, inside a panel.", dim = true)
+            // Only with an extended host that registers it (native/examples/extended_host).
+            if ("example.swatches" in api.nativeViewKinds())
+                nativeView("swatches", "example.swatches", mapOf("colors" to listOf("#e84e24", "#5b8def", "#3fb950")), height = 56f) { name, data ->
+                    if (name == "pick") s.nativePick = data as? String ?: ""
+                }
             nativeView("sample", "panel-lib.sample", mapOf("label" to "counter ${s.counter}")) { name, data ->
                 s.nativeEvents++
                 if (name == "count") s.nativeCount = (data as? Double)?.toInt() ?: s.nativeCount

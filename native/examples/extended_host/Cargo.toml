@@ -1,0 +1,30 @@
+# Example extended host: panel_host plus a native view of the mod's own, built as one library that a mod ships and
+# names in fabric.mod.json ("custom": {"panel-lib-gpui:native-host": "example_host"}). A real one (the connector's,
+# with FlowNodes' editor) looks the same. It is its own workspace, so the patches below must match panel-lib's.
+[package]
+name = "example_host"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Without the default jni-onload feature: this library exports its own JNI_OnLoad.
+panel_host = { path = "../../crates/panel_host", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui-component = { version = "=0.11.0", default-features = false }
+jni = "0.21"
+serde_json = "1"
+
+[patch.crates-io]
+# The same as panel-lib's native/Cargo.toml: one gpui-component, panel-lib's.
+gpui-component = { path = "../../vendor/gpui-component" }
+gpui-pre-windows = { path = "../../vendor/gpui-pre-windows" }
+
+[profile.release]
+debug = "line-tables-only"
+
+[workspace]

@@ -6,6 +6,9 @@ open demo:native
 800
 dock demo:native left
 1500
+# The example host's swatches (only with -Dpanellib.gpui.nativeHost=<example_host>): the first one.
+click 36 125
+500
 click 150 300
 600
 key 265

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/panel_host", "crates/gpui_embedded"]
+# Its own workspace (it turns off panel_host's jni-onload feature, which a shared build would turn back on).
+exclude = ["examples/extended_host"]
 
 [workspace.package]
 edition = "2024"
