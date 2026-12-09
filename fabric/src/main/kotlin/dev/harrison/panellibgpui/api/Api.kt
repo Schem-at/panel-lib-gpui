@@ -186,6 +186,11 @@ interface PanelHandle {
     fun open()
     fun close()
     fun toggle()
+    /**
+     * Bring this panel to the front without changing dock layout or user-resized dock sizes:
+     * selects its tab if docked in a tab group, raises it if floating, and opens it first if closed.
+     */
+    fun activate()
     /** Move the panel into a dock (joins that dock's first tab group) or float it. Opens it if closed. */
     fun dock(to: Dock)
     fun onClose(callback: () -> Unit): PanelHandle

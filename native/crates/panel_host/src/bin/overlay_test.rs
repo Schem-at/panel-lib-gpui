@@ -231,6 +231,50 @@ fn main() -> anyhow::Result<()> {
     host.blur();
     frame(&mut host);
     check("blur leaves the native view", !host.native_focused());
+
+    // PanelHandle.activate(): two panels tabbed in a left dock, resize the dock by dragging its handle,
+    // then activate the back tab -> it becomes active and the resized dock size is preserved.
+    let two_panels = r##"{"accent":"#5b8def","menus":[],"panels":[
+        {"id":"demo:a","title":"Alpha","w":260,"h":200,"body":[{"t":"text","s":"Alpha"}]},
+        {"id":"demo:b","title":"Beta","w":260,"h":200,"body":[{"t":"text","s":"Beta"}]}]}"##;
+    host.set_tree_json(two_panels)?;
+    frame(&mut host);
+    host.command_json(r#"{"op":"layout","left":[["demo:a","demo:b"]],"sizes":{"left":300}}"#)?;
+    frame(&mut host);
+    // Drag the left dock's resize handle (trailing edge at x=300) to x=410.
+    // First move crosses gpui's drag threshold to start the resize; second moves the dock edge.
+    host.mouse_move(299., 260.);
+    frame(&mut host);
+    host.mouse_button(0, true, 0);
+    frame(&mut host);
+    host.mouse_move(310., 260.);
+    frame(&mut host);
+    host.mouse_move(410., 260.);
+    frame(&mut host);
+    host.mouse_button(0, false, 0);
+    frame(&mut host);
+    let d_before: serde_json::Value = serde_json::from_str(&host.debug_json())?;
+    let size_before = d_before["dock"]["docks"]["left"]["size"].as_f64().unwrap_or(0.);
+    let active_before = d_before["dock"]["docks"]["left"]["active"][0].as_str().unwrap_or("").to_string();
+    let back_tab = if active_before == "demo:a" { "demo:b" } else { "demo:a" };
+    check(&format!("dock resized from 300 to {size_before:.1}"), size_before > 370.);
+    host.command_json(&format!(r#"{{"op":"activate","panel":"{back_tab}"}}"#))?;
+    frame(&mut host);
+    let d_after: serde_json::Value = serde_json::from_str(&host.debug_json())?;
+    let size_after = d_after["dock"]["docks"]["left"]["size"].as_f64().unwrap_or(0.);
+    let active_after = d_after["dock"]["docks"]["left"]["active"][0].as_str().unwrap_or("").to_string();
+    check(&format!("activate switched active tab from {active_before} to {active_after}"), active_after == back_tab);
+    check(&format!("activate preserved resized dock size ({size_before:.1} -> {size_after:.1})"), (size_after - size_before).abs() < 0.5);
+
+    // Floating activate raises a panel behind another floating panel.
+    host.command_json(r#"{"op":"layout","float":["demo:a","demo:b"]}"#)?;
+    frame(&mut host);
+    host.command_json(r#"{"op":"activate","panel":"demo:a"}"#)?;
+    frame(&mut host);
+    let d_float: serde_json::Value = serde_json::from_str(&host.debug_json())?;
+    let top_float = d_float["order"].as_array().and_then(|a| a.last()).and_then(|v| v.as_str()).unwrap_or("");
+    check(&format!("activate raised floating panel demo:a (top={top_float})"), top_float == "demo:a");
+
     println!("dbg3 {dbg}");
     println!("glError 0x{:x}", gl.gl_error());
     println!("RESULT {}", if fails == 0 { "ALL PASS" } else { "FAILURES" });

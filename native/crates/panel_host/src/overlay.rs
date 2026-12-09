@@ -18,7 +18,7 @@ use gpui::{
 use gpui_component::{
     IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PanelId, panel_handle},
+    dock::{DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PaneRef, PanelId, panel_handle},
 };
 use std::{
     cell::Cell,
@@ -358,6 +358,33 @@ impl Overlay {
                 }
                 None
             }
+            Command::Activate { panel } => {
+                let actual = self.actual_sides(cx);
+                let place = actual.get(&panel).copied().or_else(|| self.placement.get(&panel).copied());
+                match place {
+                    Some(Place::Float) => {
+                        self.raise(&panel);
+                        cx.notify();
+                    }
+                    Some(p) => {
+                        if let Some(entity) = self.panels.get(&panel).cloned() {
+                            let pid = PanelId::from(entity.entity_id());
+                            self.dock_area.update(cx, |d, cx| {
+                                if let Some(side) = p.dock()
+                                    && d.has_dock(side)
+                                    && !d.is_dock_open(side)
+                                {
+                                    d.toggle_dock(side, window, cx);
+                                }
+                                d.select_panel(pid, window, cx);
+                            });
+                            cx.notify();
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
             Command::Layout { left, right, bottom, float, sizes } => {
                 let ids: Vec<String> = self.placement.keys().cloned().collect();
                 for id in &ids {
@@ -437,12 +464,26 @@ impl Overlay {
         let placements: serde_json::Map<String, serde_json::Value> =
             self.placement.iter().map(|(id, p)| (id.clone(), sides.get(id).copied().unwrap_or(*p).name().into())).collect();
         let d = self.dock_area.read(cx);
+        let panel_ids = self.panel_ids.borrow();
         let docks: serde_json::Map<String, serde_json::Value> = SIDES
             .iter()
             .filter(|s| d.has_dock(**s))
             .map(|s| {
                 let ids = self.dock_panel_ids(*s, cx);
-                (Place::from_dock(*s).name().to_string(), serde_json::json!({"panels": ids, "size": d.dock_size(*s).map(f32::from)}))
+                let mut active = Vec::new();
+                if let Some(tree) = d.layout(*s) {
+                    tree.root().walk(&mut |node| {
+                        if let PaneRef::Tabs { panels, active_ix } = node.kind()
+                            && let Some(id) = panels.get(active_ix).and_then(|p| panel_ids.get(p))
+                        {
+                            active.push(id.clone());
+                        }
+                    });
+                }
+                (
+                    Place::from_dock(*s).name().to_string(),
+                    serde_json::json!({"panels": ids, "active": active, "size": d.dock_size(*s).map(f32::from)}),
+                )
             })
             .collect();
         let g = self.game_bounds.get();

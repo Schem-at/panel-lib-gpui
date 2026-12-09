@@ -652,6 +652,8 @@ fn cancel_label() -> String {
 pub enum Command {
     /// Move one panel: to = "float" | "left" | "right" | "bottom".
     Dock { panel: String, to: String },
+    /// Bring one panel to the front: select its tab in its dock group without resizing, or raise it if floating.
+    Activate { panel: String },
     /// Replace the whole layout. Each side is a list of tab groups (stacked as a split); sizes in px.
     Layout {
         #[serde(default)]

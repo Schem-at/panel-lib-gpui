@@ -103,6 +103,11 @@ internal object Registry : PanelLibGpuiApi {
             closeCallbacks.forEach { runCatching(it).onFailure { t -> PanelLibGpui.LOG.error("onClose threw", t) } }
         }
         override fun toggle() = if (isOpen) close() else open()
+        override fun activate() {
+            open()
+            if (!isOpen) return
+            queueCommand(Json.write(mapOf("op" to "activate", "panel" to id)))
+        }
         override fun dock(to: Dock) {
             open()
             queueCommand(Json.write(mapOf("op" to "dock", "panel" to id, "to" to to.wire)))
