@@ -308,7 +308,8 @@ impl RenderOnce for Switch {
                             .min_w_0()
                             .line_height(bg_height)
                             .child(label)
-                            .map(|this| match self.size {
+                            // panel-lib-gpui: respect an explicit text_size set on Switch instead of overwriting it.
+                            .when(self.style.text.font_size.is_none(), |this| match self.size {
                                 Size::Size(_) => this.input_text_size(Size::Medium),
                                 size => this.input_text_size(size),
                             }),

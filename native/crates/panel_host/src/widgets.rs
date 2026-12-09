@@ -432,6 +432,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .label(label.clone())
                 .checked(*checked)
                 .disabled(*disabled)
+                .text_size(px(13.))
                 .on_click(move |v: &bool, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("toggle", full.clone()).with(*v)))
                 .into_any_element()
         }
@@ -443,6 +444,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .disabled(*disabled)
                 .label(label.clone())
                 .small()
+                .text_size(px(13.))
                 .on_click(move |v: &bool, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("toggle", full.clone()).with(*v)))
                 .into_any_element()
         }
@@ -618,7 +620,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             let events = ctx.model.read(cx).events.clone();
             let group = if *horizontal { RadioGroup::horizontal(SharedString::from(full.clone())) } else { RadioGroup::vertical(SharedString::from(full.clone())) };
             group
-                .children(options.iter().enumerate().map(|(i, o)| Radio::new(SharedString::from(format!("{full}#{i}"))).label(o.clone())))
+                .children(options.iter().enumerate().map(|(i, o)| Radio::new(SharedString::from(format!("{full}#{i}"))).label(o.clone()).text_size(px(13.))))
                 .selected_index(*selected)
                 .on_click(move |ix: &usize, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("select", full.clone()).with(*ix)))
                 .into_any_element()
