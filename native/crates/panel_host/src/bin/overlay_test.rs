@@ -1,6 +1,7 @@
 //! Headless end-to-end test of the overlay host: render, hit-test pass-through, drag, close, menu, typing.
-use gpui::{px, size};
-use panel_host::{headless::Headless, host::Host};
+use gpui::{AssetSource as _, px, size};
+use gpui_component::{IconName, IconNamed as _};
+use panel_host::{assets::Assets, headless::Headless, host::Host};
 
 const TREE: &str = r##"{
   "accent": "#5b8def",
@@ -53,6 +54,8 @@ fn main() -> anyhow::Result<()> {
         }
     };
     check("game area passes through", !host.wants_mouse(800., 600.));
+    let book_svg = Assets.load(&IconName::BookOpen.path()).ok().flatten().is_some_and(|b| b.windows(4).any(|w| w == b"<svg"));
+    check("gpui-component IconName::BookOpen SVG asset loads", book_svg);
     // The game (cleared to sky blue by clear_game) shows through where there is no UI.
     let sky = gl.pixel((800. * scale) as i32, (600. * scale) as i32);
     check(&format!("game visible behind the overlay {sky:?}"), sky[2] > 200 && sky[0] < 140);
