@@ -20,6 +20,13 @@ use std::{cell::RefCell, ffi::c_void, rc::Rc, time::{Duration, Instant}};
 struct HostServices;
 impl EmbeddedHost for HostServices {}
 
+/// Summary of 3 consecutive 16 MiB random pointer-chasing runs; verdict uses `min_ns` to filter transient noise.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ChaseSummary {
+    pub min_ns: f32,
+    pub median_ns: f32,
+}
+
 /// Raw (unsmoothed) measurements from the most recent `Host::frame` call, for benchmarks like `dock_bench`.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct FrameSample {
@@ -66,6 +73,8 @@ pub struct Host {
     cal_buf: Vec<u8>,
     /// Pre-allocated 16 MiB random single-cycle buffer (262,144 cache lines / 4,096 pages) for `mcal_chase`.
     chase_buf: Vec<u32>,
+    /// Current node along `chase_buf`'s 262,144-node cycle so consecutive chase runs visit disjoint cache lines.
+    chase_cursor: usize,
 }
 
 fn mods(bits: i32) -> Modifiers {
@@ -203,6 +212,7 @@ impl Host {
             last_mem_slow: None,
             cal_buf: vec![0xA5u8; 4 * 1024 * 1024],
             chase_buf: make_chase_buf(),
+            chase_cursor: 0,
         };
         host.log_diagnostics("startup");
         Ok(host)
@@ -367,16 +377,15 @@ impl Host {
         self.last_sample
     }
 
-    /// Run CPU, allocator, sequential memory, and 16 MiB random pointer-chasing calibrations.
-    /// Returns `(diag_line, chase_ns_per_access)` (shared between in-game logs and `dock_bench`).
-    pub fn run_mem_diag(&mut self, tag: &str) -> (String, f32) {
+    /// Run CPU, allocator, sequential memory, and 3x 16 MiB random pointer-chasing calibrations.
+    /// Returns `(diag_line, chase_summary)` (shared between in-game logs and `dock_bench`).
+    pub fn run_mem_diag(&mut self, tag: &str) -> (String, ChaseSummary) {
         let (cal_ms, cal_mcycles) = cpu_calibration();
         let mcal_small = mem_small_alloc_calibration();
         let mcal_a1 = mem_alloc_calibration(0x33);
         let mcal_a2 = mem_alloc_calibration(0x55);
         let mcal_touch = mem_touch_calibration(&mut self.cal_buf);
-        let mcal_chase = mem_chase_calibration(&self.chase_buf);
-        let chase_ns = mcal_chase.ms * 1_000_000. / CHASE_HOPS as f32;
+        let (mcal_chase, chase) = mem_chase_calibration_3x(&self.chase_buf, &mut self.chase_cursor);
         let mem = process_mem_info();
         let (heap_compat, heap_count) = process_heap_info();
         let (cpu, prio, pclass) = thread_sched_info();
@@ -410,7 +419,7 @@ impl Host {
             mem.working_set_mb,
             mem.pagefile_mb,
         );
-        (line, chase_ns)
+        (line, chase)
     }
 
     pub fn format_mem_diag(&mut self, tag: &str) -> String {
@@ -477,13 +486,13 @@ impl Host {
             fonts,
             text_diag,
         );
-        let (mem_line, chase_ns) = self.run_mem_diag(tag);
+        let (mem_line, chase) = self.run_mem_diag(tag);
         log::info!(target: "panel_host", "{mem_line}");
         if tag == "on_dock" || tag == "dock_3s" {
-            let slow = is_slow_memory(chase_ns);
+            let slow = is_slow_memory(chase.min_ns);
             if tag == "on_dock" || self.last_mem_slow != Some(slow) {
                 self.last_mem_slow = Some(slow);
-                log::info!(target: "panel_host", "{}", format_memory_latency_verdict(chase_ns));
+                log::info!(target: "panel_host", "{}", format_memory_latency_verdict(chase));
             }
         }
     }
@@ -937,6 +946,7 @@ fn process_heap_info() -> (i32, u32) {
     (-1, 0)
 }
 
+#[derive(Clone, Copy)]
 struct MemCal {
     ms: f32,
     mcycles: f32,
@@ -1054,29 +1064,52 @@ pub fn is_slow_memory(chase_ns: f32) -> bool {
     chase_ns >= SLOW_MEMORY_NS_THRESHOLD
 }
 
-/// Plain, player-readable memory-latency status line derived from `mcal_chase`.
-pub fn format_memory_latency_verdict(chase_ns: f32) -> String {
-    if is_slow_memory(chase_ns) {
+/// Plain, player-readable memory-latency status line derived from 3 `mcal_chase` runs (verdict uses `min_ns`).
+pub fn format_memory_latency_verdict(chase: ChaseSummary) -> String {
+    if is_slow_memory(chase.min_ns) {
         format!(
-            "[panel-lib] memory latency: {chase_ns:.0} ns per random access - SLOW MEMORY MODE: this machine/VM is serving memory several times slower than normal, so docked panels will render slowly (about 5x). This is an environment issue (often a virtual machine), not a panel-lib bug."
+            "[panel-lib] memory latency: {:.0} ns min / {:.0} ns median per random access - SLOW MEMORY MODE: this machine/VM is serving memory several times slower than normal, so docked panels will render slowly (about 5x). This is an environment issue (often a virtual machine), not a panel-lib bug.",
+            chase.min_ns, chase.median_ns
         )
     } else {
-        format!("[panel-lib] memory latency: {chase_ns:.0} ns per random access (normal)")
+        format!(
+            "[panel-lib] memory latency: {:.0} ns min / {:.0} ns median per random access (normal)",
+            chase.min_ns, chase.median_ns
+        )
     }
+}
+
+/// Run `mem_chase_calibration` 3 times across disjoint segments of the 16 MiB cycle (advancing `cursor`) and
+/// return `(min_run, ChaseSummary)` so transient scheduling spikes do not trigger a false SLOW MEMORY MODE alarm
+/// while avoiding L2/L3 cache warming between runs.
+fn mem_chase_calibration_3x(buf: &[u32], cursor: &mut usize) -> (MemCal, ChaseSummary) {
+    let mut runs = [
+        mem_chase_calibration(buf, cursor),
+        mem_chase_calibration(buf, cursor),
+        mem_chase_calibration(buf, cursor),
+    ];
+    runs.sort_by(|a, b| a.ms.total_cmp(&b.ms));
+    let min = runs[0];
+    let med = runs[1];
+    let summary = ChaseSummary {
+        min_ns: min.ms * 1_000_000. / CHASE_HOPS as f32,
+        median_ns: med.ms * 1_000_000. / CHASE_HOPS as f32,
+    };
+    (min, summary)
 }
 
 /// Dependent random pointer-chasing over 16 MiB (32,768 hops across 4,096 pages, one load per 64 B cache line).
 /// Defeats hardware stride prefetching and exceeds L1/L2 dTLB to expose L3/DRAM/EPT/page-placement latency.
-fn mem_chase_calibration(buf: &[u32]) -> MemCal {
+fn mem_chase_calibration(buf: &[u32], cursor: &mut usize) -> MemCal {
     let t0 = Instant::now();
     let c0 = thread_cycles();
     let pf0 = process_mem_info().page_faults;
-    let mut idx = std::hint::black_box(0usize);
+    let mut idx = std::hint::black_box(*cursor);
     for _ in 0..CHASE_HOPS {
         // SAFETY: make_chase_buf stores values < LINES, so idx * 16 < buf.len().
         idx = unsafe { *buf.get_unchecked(idx * 16) } as usize;
     }
-    std::hint::black_box(idx);
+    *cursor = std::hint::black_box(idx);
     let pf1 = process_mem_info().page_faults;
     let c1 = thread_cycles();
     MemCal {
@@ -1165,9 +1198,12 @@ mod tests {
         assert!(!is_slow_memory(150.0));
         assert!(is_slow_memory(250.0));
         assert!(is_slow_memory(410.0));
-        let ok = format_memory_latency_verdict(95.0);
-        assert_eq!(ok, "[panel-lib] memory latency: 95 ns per random access (normal)");
-        let slow = format_memory_latency_verdict(410.0);
-        assert!(slow.starts_with("[panel-lib] memory latency: 410 ns per random access - SLOW MEMORY MODE:"));
+        // A transient spike only in the median (min still normal) must NOT trigger SLOW MEMORY MODE.
+        let ok = format_memory_latency_verdict(ChaseSummary { min_ns: 95.0, median_ns: 319.0 });
+        assert_eq!(ok, "[panel-lib] memory latency: 95 ns min / 319 ns median per random access (normal)");
+        let slow = format_memory_latency_verdict(ChaseSummary { min_ns: 410.0, median_ns: 435.0 });
+        assert!(slow.starts_with(
+            "[panel-lib] memory latency: 410 ns min / 435 ns median per random access - SLOW MEMORY MODE:"
+        ));
     }
 }
